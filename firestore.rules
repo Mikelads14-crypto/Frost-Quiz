@@ -394,7 +394,10 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && liveParentQuizExists()
-        && getLiveParentQuiz().status == 'published'
+        && (
+          getLiveParentQuiz().status == 'published' ||
+          (isSignedIn() && getLiveParentQuiz().ownerId == request.auth.uid)
+        )
         && incoming().ownerId == getLiveParentQuiz().ownerId
         && (!('commandAction' in incoming()) || incoming().commandAction == 'none');
 

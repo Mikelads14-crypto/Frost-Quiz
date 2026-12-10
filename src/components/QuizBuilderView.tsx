@@ -181,7 +181,26 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
               <span aria-hidden="true">&middot;</span>
               <span className="font-mono tabular-nums">{quiz.totalPoints} total points</span>
               <span aria-hidden="true">&middot;</span>
-              <span>{quiz.config.proctoringEnabled ? 'Live Proctoring On' : 'Proctoring Off'}</span>
+              <button
+                type="button"
+                onClick={() =>
+                  onChange({
+                    ...quiz,
+                    config: {
+                      ...quiz.config,
+                      proctoringEnabled: !quiz.config.proctoringEnabled,
+                    },
+                  })
+                }
+                className={`inline-flex items-center gap-1 font-medium underline-offset-2 hover:underline ${
+                  quiz.config.proctoringEnabled
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : 'text-slate-500 dark:text-slate-400'
+                }`}
+                title="Click to toggle Live Proctoring for this quiz"
+              >
+                {quiz.config.proctoringEnabled ? 'Live Proctoring On' : 'Proctoring Off (Click to Enable)'}
+              </button>
               <span aria-hidden="true">&middot;</span>
               <span>Status: {quiz.status === 'published' ? 'Published' : 'Draft'}</span>
             </div>

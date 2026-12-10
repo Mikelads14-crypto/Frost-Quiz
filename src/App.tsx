@@ -425,12 +425,10 @@ function FrostQuizApp() {
           const data = d.data() as LiveProctorSession;
           const hbMs = new Date(data.lastHeartbeatAt || data.startedAt || 0).getTime();
           const isStale = Number.isFinite(hbMs) && now - hbMs > 15 * 60_000;
-          const prevKnown = knownLiveSessionsRef.current.get(d.id);
 
           if (data.status === 'submitted') {
-            if (prevKnown && prevKnown.status !== 'submitted') {
-              sawNewSubmission = true;
-            }
+            sawNewSubmission = true;
+            knownLiveSessionsRef.current.delete(d.id);
             // Clean up finished session doc after transition
             deleteDoc(doc(db, 'liveSessions', d.id)).catch(() => {});
             return;

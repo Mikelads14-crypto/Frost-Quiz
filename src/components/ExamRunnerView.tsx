@@ -115,10 +115,14 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
   const liveUnsubRef = useRef<(() => void) | null>(null);
   const liveSessionActiveRef = useRef<boolean>(false);
   const lastCommandNonceRef = useRef<number>(0);
+  const initialEvidenceCapturedRef = useRef<boolean>(false);
   const faceVideoRef = useRef<HTMLVideoElement | null>(null);
   const screenVideoRef = useRef<HTMLVideoElement | null>(null);
   const faceStreamRef = useRef<MediaStream | null>(null);
   const screenStreamRef = useRef<MediaStream | null>(null);
+  const micStreamRef = useRef<MediaStream | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const audioMonitorTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const speechRecRef = useRef<any>(null);
   const blurStartedAtRef = useRef<number | null>(null);
 
@@ -149,6 +153,8 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
   elapsedRef.current = elapsedSeconds;
   const phaseRef = useRef(phase);
   phaseRef.current = phase;
+  const currentPageRef = useRef(currentPage);
+  currentPageRef.current = currentPage;
 
   // Pagination calculation
   const pages = useMemo(() => {
@@ -222,10 +228,20 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
         updatedAt: serverTimestamp(),
       }).catch(() => {});
     }
+    if (audioMonitorTimerRef.current) {
+      clearInterval(audioMonitorTimerRef.current);
+      audioMonitorTimerRef.current = null;
+    }
+    try {
+      audioCtxRef.current?.close().catch(() => {});
+    } catch {}
+    audioCtxRef.current = null;
     faceStreamRef.current?.getTracks().forEach((t) => t.stop());
     screenStreamRef.current?.getTracks().forEach((t) => t.stop());
+    micStreamRef.current?.getTracks().forEach((t) => t.stop());
     faceStreamRef.current = null;
     screenStreamRef.current = null;
+    micStreamRef.current = null;
     try {
       speechRecRef.current?.stop();
     } catch {}
@@ -459,7 +475,19 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
         }).catch(() => {});
       }
 
-      if (nextCount >= config.maxProctorWarnings) {
+      const tabSwitchCount = nextWarnings.filter(
+        (w) => w.type === 'tab_switch' || w.type === 'window_blur'
+      ).length;
+      const fullscreenExitCount = nextWarnings.filter((w) => w.type === 'fullscreen_exit').length;
+      const audioEventCount = nextWarnings.filter((w) => w.type === 'audio_speech').length;
+
+      const hitLimit =
+        nextCount >= config.maxProctorWarnings ||
+        (config.maxTabSwitches > 0 && tabSwitchCount >= config.maxTabSwitches) ||
+        (config.maxFullscreenExits > 0 && fullscreenExitCount >= config.maxFullscreenExits) ||
+        (config.maxAudioNoiseEvents > 0 && audioEventCount >= config.maxAudioNoiseEvents);
+
+      if (hitLimit) {
         if (config.actionOnProctorLimit === 'auto_submit') {
           finalizeSubmission(false);
         } else if (config.actionOnProctorLimit === 'disqualify') {
@@ -471,6 +499,178 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
     },
     [config, finalizeSubmission]
   );
+
+  // Reusable media acquisition helpers for initial start & live widget re-enable
+  const startWebcamProctoring = useCallback(async () => {
+    if (!navigator.mediaDevices?.getUserMedia) return false;
+    try {
+      faceStreamRef.current?.getTracks().forEach((t) => t.stop());
+      const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+      faceStreamRef.current = stream;
+      const track = stream.getVideoTracks()[0];
+      if (track) {
+        track.onended = () => {
+          setFaceReady(false);
+          if (phaseRef.current === 'exam' && config.proctoringEnabled) {
+            logProctorWarning('face_missing', 'Camera feed disconnected during exam.', 'high');
+          }
+        };
+      }
+      if (faceVideoRef.current) {
+        faceVideoRef.current.srcObject = stream;
+        faceVideoRef.current.play().catch(() => {});
+      }
+      setFaceReady(true);
+      return true;
+    } catch {
+      setFaceReady(false);
+      return false;
+    }
+  }, [config.proctoringEnabled, logProctorWarning]);
+
+  const startScreenProctoring = useCallback(async () => {
+    if (!navigator.mediaDevices?.getDisplayMedia) return false;
+    try {
+      screenStreamRef.current?.getTracks().forEach((t) => t.stop());
+      const screenStream = await navigator.mediaDevices.getDisplayMedia({ video: true });
+      screenStreamRef.current = screenStream;
+      const track = screenStream.getVideoTracks()[0];
+      if (track) {
+        track.onended = () => {
+          setScreenReady(false);
+          if (phaseRef.current === 'exam' && config.proctoringEnabled) {
+            logProctorWarning(
+              'screen_share_stopped',
+              'Candidate stopped screen sharing during exam.',
+              'high'
+            );
+          }
+        };
+      }
+      if (screenVideoRef.current) {
+        screenVideoRef.current.srcObject = screenStream;
+        screenVideoRef.current.play().catch(() => {});
+      }
+      setScreenReady(true);
+      return true;
+    } catch {
+      setScreenReady(false);
+      return false;
+    }
+  }, [config.proctoringEnabled, logProctorWarning]);
+
+  const startMicProctoring = useCallback(async () => {
+    let gotAudio = false;
+    let lastSpeechAt = 0;
+
+    if (navigator.mediaDevices?.getUserMedia) {
+      try {
+        micStreamRef.current?.getTracks().forEach((t) => t.stop());
+        const audioStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+        micStreamRef.current = audioStream;
+        gotAudio = true;
+
+        const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+        if (AudioCtx) {
+          try {
+            audioCtxRef.current?.close().catch(() => {});
+            const ctx = new AudioCtx();
+            audioCtxRef.current = ctx;
+            const source = ctx.createMediaStreamSource(audioStream);
+            const analyser = ctx.createAnalyser();
+            analyser.fftSize = 512;
+            source.connect(analyser);
+            const dataArr = new Uint8Array(analyser.frequencyBinCount);
+            let highFrames = 0;
+            let lastNoiseLogAt = 0;
+
+            if (audioMonitorTimerRef.current) clearInterval(audioMonitorTimerRef.current);
+            audioMonitorTimerRef.current = setInterval(() => {
+              if (phaseRef.current !== 'exam') return;
+              analyser.getByteTimeDomainData(dataArr);
+              let sumSq = 0;
+              for (let i = 0; i < dataArr.length; i++) {
+                const v = (dataArr[i] - 128) / 128;
+                sumSq += v * v;
+              }
+              const rms = Math.sqrt(sumSq / dataArr.length);
+              if (rms > 0.08) {
+                highFrames += 1;
+              } else {
+                highFrames = Math.max(0, highFrames - 1);
+              }
+              const now = Date.now();
+              if (highFrames >= 4 && now - lastSpeechAt > 7000 && now - lastNoiseLogAt > 9000) {
+                lastNoiseLogAt = now;
+                highFrames = 0;
+                const entry: AudioTranscriptEntry = {
+                  id: generateSafeId('aud'),
+                  text: '[Voice / sustained microphone audio detected]',
+                  timestamp: new Date().toISOString(),
+                  flagged: true,
+                };
+                const nextAudio = [entry, ...audioRef.current].slice(0, 50);
+                setAudioTranscripts((prev) => [entry, ...prev].slice(0, 120));
+                if (liveSessionActiveRef.current) {
+                  updateDoc(doc(db, 'liveSessions', sessionIdRef.current), {
+                    audioTranscripts: nextAudio,
+                    lastHeartbeatAt: new Date().toISOString(),
+                    updatedAt: serverTimestamp(),
+                  }).catch(() => {});
+                }
+                if (config.maxAudioNoiseEvents > 0) {
+                  logProctorWarning('audio_speech', 'Sustained microphone speech or noise detected.', 'medium');
+                }
+              }
+            }, 400);
+          } catch {}
+        }
+      } catch {}
+    }
+
+    const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (SpeechRec) {
+      try {
+        speechRecRef.current?.stop();
+      } catch {}
+      try {
+        const rec = new SpeechRec();
+        rec.continuous = true;
+        rec.interimResults = false;
+        rec.lang = 'en-US';
+        rec.onresult = (event: any) => {
+          for (let i = event.resultIndex; i < event.results.length; i++) {
+            if (event.results[i].isFinal) {
+              const spoken = String(event.results[i][0].transcript || '').trim();
+              if (!spoken) continue;
+              lastSpeechAt = Date.now();
+              const entry: AudioTranscriptEntry = {
+                id: generateSafeId('aud'),
+                text: spoken,
+                timestamp: new Date().toISOString(),
+                flagged: spoken.split(' ').length >= 3,
+              };
+              const nextAudio = [entry, ...audioRef.current].slice(0, 50);
+              setAudioTranscripts((prev) => [entry, ...prev].slice(0, 120));
+              if (liveSessionActiveRef.current) {
+                updateDoc(doc(db, 'liveSessions', sessionIdRef.current), {
+                  audioTranscripts: nextAudio,
+                  lastHeartbeatAt: new Date().toISOString(),
+                  updatedAt: serverTimestamp(),
+                }).catch(() => {});
+              }
+            }
+          }
+        };
+        rec.start();
+        speechRecRef.current = rec;
+        gotAudio = true;
+      } catch {}
+    }
+
+    setMicReady(gotAudio);
+    return gotAudio;
+  }, [config.maxAudioNoiseEvents, logProctorWarning]);
 
   // Start exam handler (validates Name, Email, Expiry, Passcode, Pool, and initiates Proctoring)
   const handleStartExam = async (e: React.FormEvent) => {
@@ -563,78 +763,27 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
     setElapsedSeconds(0);
     setCurrentPage(0);
 
-    // Initialize live proctoring media & WebSocket if enabled
+    // Initialize live proctoring media & Firestore live session if enabled
     if (config.proctoringEnabled) {
+      if (config.requireScreenShare) {
+        await startScreenProctoring();
+      }
+      if (config.requireWebcam) {
+        await startWebcamProctoring();
+      }
+      if (config.requireMicrophone) {
+        await startMicProctoring();
+      }
       if (config.detectFullscreenExit && document.documentElement.requestFullscreen) {
         document.documentElement.requestFullscreen().catch(() => {});
       }
 
-      if (config.requireWebcam && navigator.mediaDevices?.getUserMedia) {
-        try {
-          const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
-          faceStreamRef.current = stream;
-          setFaceReady(true);
-        } catch {
-          setFaceReady(false);
-        }
-      }
-
-      if (config.requireScreenShare && navigator.mediaDevices?.getDisplayMedia) {
-        try {
-          const screenStream = await navigator.mediaDevices.getDisplayMedia({ video: true });
-          screenStreamRef.current = screenStream;
-          setScreenReady(true);
-        } catch {
-          setScreenReady(false);
-        }
-      }
-
-      if (config.requireMicrophone) {
-        const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-        if (SpeechRec) {
-          try {
-            const rec = new SpeechRec();
-            rec.continuous = true;
-            rec.interimResults = false;
-            rec.lang = 'en-US';
-            rec.onresult = (event: any) => {
-              for (let i = event.resultIndex; i < event.results.length; i++) {
-                if (event.results[i].isFinal) {
-                  const spoken = String(event.results[i][0].transcript || '').trim();
-                  if (!spoken) continue;
-                  const entry: AudioTranscriptEntry = {
-                    id: generateSafeId('aud'),
-                    text: spoken,
-                    timestamp: new Date().toISOString(),
-                    flagged: spoken.split(' ').length >= 3,
-                  };
-                  const nextAudio = [entry, ...audioRef.current].slice(0, 50);
-                  setAudioTranscripts((prev) => [entry, ...prev].slice(0, 120));
-                  if (liveSessionActiveRef.current) {
-                    updateDoc(doc(db, 'liveSessions', sessionIdRef.current), {
-                      audioTranscripts: nextAudio,
-                      lastHeartbeatAt: new Date().toISOString(),
-                      updatedAt: serverTimestamp(),
-                    }).catch(() => {});
-                  }
-                }
-              }
-            };
-            rec.start();
-            speechRecRef.current = rec;
-            setMicReady(true);
-          } catch {
-            setMicReady(false);
-          }
-        }
-      }
-
-      // Register live proctoring session in Firestore (serverless & Netlify-compatible)
-      if (quiz.status === 'published') {
-        const sid = sessionIdRef.current;
-        const sessionRef = doc(db, 'liveSessions', sid);
-        const nowIso = new Date().toISOString();
-        setDoc(sessionRef, {
+      // Register live proctoring session in Firestore (works for published exams & creator previews)
+      const sid = sessionIdRef.current;
+      const sessionRef = doc(db, 'liveSessions', sid);
+      const nowIso = new Date().toISOString();
+      try {
+        await setDoc(sessionRef, {
           sessionId: sid,
           quizId: quiz.id,
           quizTitle: (quiz.title || 'Quiz').slice(0, 240),
@@ -658,36 +807,50 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
           commandNonce: 0,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
-        })
-          .then(() => {
-            liveSessionActiveRef.current = true;
-            const unsub = onSnapshot(
-              sessionRef,
-              (snap) => {
-                if (!snap.exists()) return;
-                const data = snap.data() as any;
-                const nonce = Number(data?.commandNonce || 0);
-                if (nonce > lastCommandNonceRef.current) {
-                  lastCommandNonceRef.current = nonce;
-                  if (data.commandAction === 'warn' && data.commandMessage) {
-                    setLiveBanner(`Message from Proctor: ${data.commandMessage}`);
-                    setTimeout(() => setLiveBanner(null), 6000);
-                  } else if (data.commandAction === 'terminate' && config.allowCreatorLiveTerminate) {
-                    setExamLockedMessage('Session terminated live by the quiz creator.');
-                    finalizeSubmission(false);
-                  }
-                }
-              },
-              () => {}
-            );
-            liveUnsubRef.current = unsub;
-          })
-          .catch(() => {});
+        });
+        liveSessionActiveRef.current = true;
+        const unsub = onSnapshot(
+          sessionRef,
+          (snap) => {
+            if (!snap.exists()) return;
+            const data = snap.data() as any;
+            const nonce = Number(data?.commandNonce || 0);
+            if (nonce > lastCommandNonceRef.current) {
+              lastCommandNonceRef.current = nonce;
+              if (data.commandAction === 'warn' && data.commandMessage) {
+                setLiveBanner(`Message from Proctor: ${data.commandMessage}`);
+                setTimeout(() => setLiveBanner(null), 6000);
+              } else if (data.commandAction === 'terminate' && config.allowCreatorLiveTerminate) {
+                setExamLockedMessage('Session terminated live by the quiz creator.');
+                finalizeSubmission(false);
+              }
+            }
+          },
+          () => {}
+        );
+        liveUnsubRef.current = unsub;
+      } catch (err) {
+        console.warn('Live proctor session registration note (ensure quiz is saved first):', err);
       }
     }
 
     setPhase('exam');
   };
+
+  const pushLiveFrameNow = useCallback(() => {
+    if (!liveSessionActiveRef.current) return;
+    const faceFrame = captureFrame(faceVideoRef.current, 240, 0.45);
+    const screenFrame = captureFrame(screenVideoRef.current, 360, 0.45);
+    if (!faceFrame && !screenFrame) return;
+    updateDoc(doc(db, 'liveSessions', sessionIdRef.current), {
+      currentQuestionIndex: currentPageRef.current,
+      elapsedSeconds: elapsedRef.current,
+      ...(faceFrame && faceFrame.length < 200_000 ? { latestFaceFrame: faceFrame } : {}),
+      ...(screenFrame && screenFrame.length < 300_000 ? { latestScreenFrame: screenFrame } : {}),
+      lastHeartbeatAt: new Date().toISOString(),
+      updatedAt: serverTimestamp(),
+    }).catch(() => {});
+  }, []);
 
   // Attach media streams once video elements mount
   useEffect(() => {
@@ -707,10 +870,14 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
     if (phase !== 'exam' || !config.proctoringEnabled) return;
     const intervalMs = Math.max(2, config.liveStreamIntervalSec || 4) * 1000;
 
-    // Initial verification snapshot
-    setTimeout(() => {
-      uploadEvidenceSnapshot('face', 'Exam Start Face Check');
-      uploadEvidenceSnapshot('screen', 'Exam Start Screen Display');
+    // Initial verification snapshot (runs once per exam session)
+    const initTimer = setTimeout(() => {
+      if (!initialEvidenceCapturedRef.current) {
+        initialEvidenceCapturedRef.current = true;
+        uploadEvidenceSnapshot('face', 'Exam Start Face Check');
+        uploadEvidenceSnapshot('screen', 'Exam Start Screen Display');
+      }
+      pushLiveFrameNow();
     }, 1500);
 
     const timer = setInterval(() => {
@@ -718,7 +885,7 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
         const faceFrame = captureFrame(faceVideoRef.current, 240, 0.45);
         const screenFrame = captureFrame(screenVideoRef.current, 360, 0.45);
         updateDoc(doc(db, 'liveSessions', sessionIdRef.current), {
-          currentQuestionIndex: currentPage,
+          currentQuestionIndex: currentPageRef.current,
           elapsedSeconds: elapsedRef.current,
           ...(faceFrame && faceFrame.length < 200_000 ? { latestFaceFrame: faceFrame } : {}),
           ...(screenFrame && screenFrame.length < 300_000 ? { latestScreenFrame: screenFrame } : {}),
@@ -728,8 +895,11 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
       }
     }, intervalMs);
 
-    return () => clearInterval(timer);
-  }, [phase, config.proctoringEnabled, config.liveStreamIntervalSec, currentPage]);
+    return () => {
+      clearTimeout(initTimer);
+      clearInterval(timer);
+    };
+  }, [phase, config.proctoringEnabled, config.liveStreamIntervalSec, pushLiveFrameNow]);
 
   // Browser proctoring event listeners (tab switch, blur/site visit, fullscreen exit, copy/paste, right-click, devtools)
   useEffect(() => {
@@ -1255,27 +1425,61 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
 
         {/* Live Warning Banner */}
         {(liveBanner || examLockedMessage) && (
-          <div className="bg-red-600 text-white px-6 py-2.5 text-xs font-medium text-center flex items-center justify-center gap-2">
+          <div className="sticky top-[68px] z-30 bg-red-600 text-white px-6 py-2.5 text-xs font-medium text-center flex items-center justify-center gap-2 shadow-md">
             <AlertTriangle className="w-4 h-4 shrink-0" />
             <span>{examLockedMessage || liveBanner}</span>
           </div>
         )}
 
-        {/* Hidden Screen Capture Video + Compact Self-View Proctor Feed */}
+        {/* Offscreen-Decoded Screen Capture Video + Compact Self-View Proctor Feed */}
         {config.proctoringEnabled && (
           <div className="fixed bottom-4 right-4 z-40 flex items-end gap-2">
-            <video ref={screenVideoRef} muted playsInline className="hidden" />
-            <div className="w-36 rounded-lg overflow-hidden border border-slate-300 bg-slate-900 shadow-lg">
+            <video
+              ref={screenVideoRef}
+              muted
+              playsInline
+              onLoadedData={pushLiveFrameNow}
+              className="w-px h-px opacity-0 pointer-events-none fixed bottom-0 right-0"
+            />
+            <div className="w-40 rounded-xl overflow-hidden border border-slate-300/80 bg-slate-900 shadow-lg">
               <video
                 ref={faceVideoRef}
                 muted
                 playsInline
+                onLoadedData={pushLiveFrameNow}
                 className="w-full h-24 object-cover"
               />
-              <div className="px-2 py-1 text-[10px] text-slate-200 flex items-center justify-between bg-slate-950/90">
-                <span>{faceReady ? 'Cam Live' : 'Cam Off'}</span>
-                <span>{screenReady ? 'Scr On' : 'Scr Off'}</span>
-                <span>{micReady ? 'Mic On' : 'Mic'}</span>
+              <div className="px-2 py-1.5 text-[10px] text-slate-200 flex items-center justify-between gap-1 bg-slate-950/90">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!faceReady) startWebcamProctoring();
+                  }}
+                  className={faceReady ? 'text-emerald-400 font-medium' : 'text-amber-300 underline'}
+                  title={faceReady ? 'Camera active' : 'Click to enable camera'}
+                >
+                  {faceReady ? 'Cam Live' : 'Enable Cam'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!screenReady) startScreenProctoring();
+                  }}
+                  className={screenReady ? 'text-emerald-400 font-medium' : 'text-amber-300 underline'}
+                  title={screenReady ? 'Screen sharing active' : 'Click to share screen'}
+                >
+                  {screenReady ? 'Scr On' : 'Share Scr'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!micReady) startMicProctoring();
+                  }}
+                  className={micReady ? 'text-emerald-400 font-medium' : 'text-amber-300 underline'}
+                  title={micReady ? 'Microphone active' : 'Click to enable mic'}
+                >
+                  {micReady ? 'Mic On' : 'Mic'}
+                </button>
               </div>
             </div>
           </div>

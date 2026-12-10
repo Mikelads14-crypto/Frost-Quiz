@@ -315,6 +315,7 @@ export interface ProctorWarningEvent {
     | 'devtools'
     | 'audio_speech'
     | 'face_missing'
+    | 'screen_share_stopped'
     | 'site_visit'
     | 'creator_warning';
   message: string;
