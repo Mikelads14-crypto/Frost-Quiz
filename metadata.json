@@ -1,0 +1,11 @@
+{
+  "name": "Remix FrostQuiz",
+  "description": "Proctored quiz builder with 40 question types, 120 configuration settings, Frost AI studio, live proctoring, and full assessment analytics.",
+  "requestFramePermissions": [
+    "camera",
+    "microphone"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

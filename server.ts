@@ -1,0 +1,817 @@
+import express from 'express';
+import http from 'http';
+import path from 'path';
+import fs from 'fs';
+import { fileURLToPath } from 'url';
+import dotenv from 'dotenv';
+import { WebSocketServer, WebSocket } from 'ws';
+import { GoogleGenAI, Type } from '@google/genai';
+
+dotenv.config();
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const PORT = Number(process.env.PORT) || 3000;
+const isProd = process.env.NODE_ENV === 'production';
+
+function getAiClient() {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    throw new Error('GEMINI_API_KEY is not configured on the server.');
+  }
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+}
+
+// Frost AI Model Registry (Free-tier Gemini models mapped cleanly)
+const FROST_MODELS: Record<
+  string,
+  {
+    name: string;
+    geminiModel: string;
+    canGenerateImages: boolean;
+    dailyImageLimit: number;
+    systemPersona: string;
+  }
+> = {
+  'glace-1.0': {
+    name: 'Glace 1.0',
+    geminiModel: 'gemini-4-hydrogen',
+    canGenerateImages: true,
+    dailyImageLimit: 25,
+    systemPersona:
+      'You are Frost AI running on the Glace 1.0 model. You excel at daily life tasks, tutoring, writing, planning, quiz creation, and creating clean visual diagrams/illustrations. Keep responses crisp, structured, and helpful.',
+  },
+  'sub-zero-0.5': {
+    name: 'Sub Zero 0.5',
+    geminiModel: 'gemini-3.5-flash-lite',
+    canGenerateImages: false,
+    dailyImageLimit: 0,
+    systemPersona:
+      'You are Frost AI running on the Sub Zero 0.5 lightweight model. You specialize in ultra-fast daily tasks, quick answers, summaries, and rapid question extraction. Note that Sub Zero 0.5 does not generate images — suggest switching to Glace 1.0 or Frost 1.5 if the user asks to create an image.',
+  },
+  'frost-1.5': {
+    name: 'Frost 1.5',
+    geminiModel: 'gemini-4-hydrogen',
+    canGenerateImages: true,
+    dailyImageLimit: 12,
+    systemPersona:
+      'You are Frost AI running on the Frost 1.5 flagship assessment model. You provide deep academic reasoning, high-precision question engineering, rubric grading, daily life guidance, and structured visual illustration generation within daily usage limits.',
+  },
+};
+
+// In-memory runtime stores (bounded for efficiency)
+const imageUsageCounter = new Map<string, { date: string; count: number }>();
+
+function getDailyImageUsage(userKey: string, modelId: string) {
+  const today = new Date().toISOString().slice(0, 10);
+  const key = `${userKey}:${modelId}`;
+  const rec = imageUsageCounter.get(key);
+  if (!rec || rec.date !== today) {
+    return 0;
+  }
+  return rec.count;
+}
+
+function incrementDailyImageUsage(userKey: string, modelId: string) {
+  const today = new Date().toISOString().slice(0, 10);
+  const key = `${userKey}:${modelId}`;
+  const current = getDailyImageUsage(userKey, modelId);
+  imageUsageCounter.set(key, { date: today, count: current + 1 });
+  return current + 1;
+}
+
+// Public quiz link registry so shortened/lengthened links work from any browser
+interface RegisteredQuizLink {
+  quizId: string;
+  ownerId: string;
+  shortCode: string;
+  longSlug: string;
+  quizSnapshot: any;
+  updatedAt: number;
+}
+const quizById = new Map<string, RegisteredQuizLink>();
+const quizIdByCode = new Map<string, string>();
+
+// Bounded evidence snapshots (face / screen)
+const evidenceStore = new Map<string, { mimeType: string; buffer: Buffer; createdAt: number }>();
+const EVIDENCE_MAX_ITEMS = 600;
+
+function storeEvidenceImage(dataUrl: string): string | null {
+  const match = dataUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+  if (!match) return null;
+  const mimeType = match[1];
+  const buffer = Buffer.from(match[2], 'base64');
+  if (buffer.length > 900_000) return null; // safety cap 900KB per snapshot
+
+  if (evidenceStore.size >= EVIDENCE_MAX_ITEMS) {
+    const oldestKey = evidenceStore.keys().next().value;
+    if (oldestKey) evidenceStore.delete(oldestKey);
+  }
+  const id = `ev_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+  evidenceStore.set(id, { mimeType, buffer, createdAt: Date.now() });
+  return id;
+}
+
+// Pending relayed submissions (for instant creator sync even from unauthenticated examinees)
+const pendingSubmissionsByOwner = new Map<string, any[]>();
+
+// Live proctoring sessions & WebSocket connections
+interface LiveSessionServer {
+  sessionId: string;
+  quizId: string;
+  quizTitle: string;
+  ownerId: string;
+  candidateName: string;
+  candidateEmail: string;
+  startedAt: string;
+  lastHeartbeatAt: string;
+  currentQuestionIndex: number;
+  totalQuestions: number;
+  elapsedSeconds: number;
+  warningsCount: number;
+  warnings: any[];
+  visitedSites: any[];
+  audioTranscripts: any[];
+  latestFaceFrame?: string;
+  latestScreenFrame?: string;
+  status: 'active' | 'warning' | 'terminated' | 'submitted';
+}
+
+const liveSessions = new Map<string, LiveSessionServer>();
+const studentSockets = new Map<string, WebSocket>();
+const creatorSocketsByOwner = new Map<string, Set<WebSocket>>();
+
+function broadcastToCreator(ownerId: string, payload: unknown) {
+  const sockets = creatorSocketsByOwner.get(ownerId);
+  if (!sockets || sockets.size === 0) return;
+  const msg = JSON.stringify(payload);
+  for (const ws of sockets) {
+    if (ws.readyState === WebSocket.OPEN) {
+      ws.send(msg);
+    }
+  }
+}
+
+function parseDataUrl(dataUrl: string): { mimeType: string; data: string } | null {
+  const match = dataUrl.match(/^data:([^;]+);base64,(.+)$/);
+  if (!match) return null;
+  return { mimeType: match[1], data: match[2] };
+}
+
+function sanitizeSvg(rawSvg: string): string {
+  const svgMatch = rawSvg.match(/<svg[\s\S]*?<\/svg>/i);
+  if (!svgMatch) return '';
+  let svg = svgMatch[0];
+  // Strip any script or event handlers defensively
+  svg = svg.replace(/<script[\s\S]*?<\/script>/gi, '');
+  svg = svg.replace(/\son[a-z]+\s*=\s*["'][^"']*["']/gi, '');
+  svg = svg.replace(/javascript:/gi, '');
+  if (!svg.includes('xmlns=')) {
+    svg = svg.replace('<svg', '<svg xmlns="http://www.w3.org/2000/svg"');
+  }
+  return svg;
+}
+
+async function startServer() {
+  const app = express();
+  app.use(express.json({ limit: '20mb' }));
+
+  // Health check
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true, service: 'FrostQuiz', time: new Date().toISOString() });
+  });
+
+  // -------------------------------------------------------------------------
+  // 1. Public Quiz Link Registry (Shorten / Lengthen link resolution)
+  // -------------------------------------------------------------------------
+  app.post('/api/links/register', (req, res) => {
+    try {
+      const { quiz } = req.body || {};
+      if (!quiz || !quiz.id || !quiz.ownerId) {
+        res.status(400).json({ error: 'Invalid quiz payload.' });
+        return;
+      }
+      const existing = quizById.get(quiz.id);
+      if (existing) {
+        quizIdByCode.delete(existing.shortCode);
+        quizIdByCode.delete(existing.longSlug);
+      }
+      const entry: RegisteredQuizLink = {
+        quizId: quiz.id,
+        ownerId: quiz.ownerId,
+        shortCode: quiz.shortCode || quiz.id.slice(0, 8),
+        longSlug: quiz.longSlug || quiz.id,
+        quizSnapshot: quiz,
+        updatedAt: Date.now(),
+      };
+      quizById.set(quiz.id, entry);
+      quizIdByCode.set(entry.shortCode, quiz.id);
+      quizIdByCode.set(entry.longSlug, quiz.id);
+      quizIdByCode.set(quiz.id, quiz.id);
+      res.json({ ok: true, shortCode: entry.shortCode, longSlug: entry.longSlug });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed to register quiz link.' });
+    }
+  });
+
+  app.delete('/api/links/:quizId', (req, res) => {
+    const { quizId } = req.params;
+    const existing = quizById.get(quizId);
+    if (existing) {
+      quizIdByCode.delete(existing.shortCode);
+      quizIdByCode.delete(existing.longSlug);
+      quizIdByCode.delete(quizId);
+      quizById.delete(quizId);
+    }
+    res.json({ ok: true });
+  });
+
+  app.get('/api/public/quiz/:code', (req, res) => {
+    const { code } = req.params;
+    const resolvedId = quizIdByCode.get(code) || code;
+    const entry = quizById.get(resolvedId);
+    if (!entry) {
+      res.status(404).json({ error: 'Quiz link not found or not yet published.' });
+      return;
+    }
+    res.json({ quiz: entry.quizSnapshot });
+  });
+
+  // -------------------------------------------------------------------------
+  // 2. Proctoring Evidence Image Store & Submissions Instant Relay
+  // -------------------------------------------------------------------------
+  app.post('/api/proctor/evidence', (req, res) => {
+    const { dataUrl } = req.body || {};
+    if (typeof dataUrl !== 'string') {
+      res.status(400).json({ error: 'dataUrl required' });
+      return;
+    }
+    const id = storeEvidenceImage(dataUrl);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid or oversized image' });
+      return;
+    }
+    res.json({ id, url: `/api/proctor/evidence/${id}` });
+  });
+
+  app.get('/api/proctor/evidence/:id', (req, res) => {
+    const item = evidenceStore.get(req.params.id);
+    if (!item) {
+      res.status(404).send('Not found');
+      return;
+    }
+    res.setHeader('Content-Type', item.mimeType);
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.send(item.buffer);
+  });
+
+  app.post('/api/submissions/relay', (req, res) => {
+    const { submission } = req.body || {};
+    if (!submission || !submission.quizId || !submission.quizOwnerId || !submission.id) {
+      res.status(400).json({ error: 'Invalid submission payload.' });
+      return;
+    }
+    const ownerId = submission.quizOwnerId;
+    const list = pendingSubmissionsByOwner.get(ownerId) || [];
+    if (!list.some((s) => s.id === submission.id)) {
+      list.unshift(submission);
+      if (list.length > 200) list.pop();
+      pendingSubmissionsByOwner.set(ownerId, list);
+    }
+    // Update live session if active
+    for (const [sid, session] of liveSessions.entries()) {
+      if (
+        session.quizId === submission.quizId &&
+        session.candidateEmail.toLowerCase() === String(submission.candidateEmail || '').toLowerCase()
+      ) {
+        session.status = 'submitted';
+        broadcastToCreator(ownerId, { type: 'proctor:session_update', session });
+        setTimeout(() => liveSessions.delete(sid), 15_000);
+      }
+    }
+    // Push instantly to creator dashboard
+    broadcastToCreator(ownerId, { type: 'submission:new', submission });
+    res.json({ ok: true, id: submission.id });
+  });
+
+  app.get('/api/submissions/pending/:ownerId', (req, res) => {
+    const list = pendingSubmissionsByOwner.get(req.params.ownerId) || [];
+    res.json({ submissions: list });
+  });
+
+  app.post('/api/submissions/ack', (req, res) => {
+    const { ownerId, submissionIds } = req.body || {};
+    if (ownerId && Array.isArray(submissionIds)) {
+      const idSet = new Set(submissionIds);
+      const list = pendingSubmissionsByOwner.get(ownerId) || [];
+      pendingSubmissionsByOwner.set(
+        ownerId,
+        list.filter((s) => !idSet.has(s.id))
+      );
+    }
+    res.json({ ok: true });
+  });
+
+  // -------------------------------------------------------------------------
+  // 3. Frost AI Endpoints (Glace 1.0, Sub Zero 0.5, Frost 1.5)
+  // -------------------------------------------------------------------------
+  app.get('/api/frost/usage', (req, res) => {
+    const userKey = String(req.query.userId || 'guest');
+    res.json({
+      models: {
+        'glace-1.0': {
+          usedToday: getDailyImageUsage(userKey, 'glace-1.0'),
+          dailyLimit: FROST_MODELS['glace-1.0'].dailyImageLimit,
+          canGenerateImages: true,
+        },
+        'sub-zero-0.5': {
+          usedToday: 0,
+          dailyLimit: 0,
+          canGenerateImages: false,
+        },
+        'frost-1.5': {
+          usedToday: getDailyImageUsage(userKey, 'frost-1.5'),
+          dailyLimit: FROST_MODELS['frost-1.5'].dailyImageLimit,
+          canGenerateImages: true,
+        },
+      },
+    });
+  });
+
+  app.post('/api/frost/chat', async (req, res) => {
+    try {
+      const {
+        modelId = 'glace-1.0',
+        prompt = '',
+        history = [],
+        images = [],
+        createImage = false,
+        userId = 'guest',
+      } = req.body || {};
+
+      const modelSpec = FROST_MODELS[modelId] || FROST_MODELS['glace-1.0'];
+      const ai = getAiClient();
+
+      // Detect if user wants image creation
+      const wantsImage =
+        Boolean(createImage) ||
+        /\b(create|generate|draw|illustrate|design|sketch)\s+(an?\s+)?(image|picture|diagram|illustration|graphic|icon|poster|chart)\b/i.test(
+          prompt
+        );
+
+      if (wantsImage) {
+        if (!modelSpec.canGenerateImages) {
+          res.json({
+            text: `${modelSpec.name} focuses on fast daily tasks and text analysis and does not support image creation. Switch to **Glace 1.0** or **Frost 1.5** in the model selector above to create images.`,
+            modelId,
+          });
+          return;
+        }
+        const used = getDailyImageUsage(userId, modelId);
+        if (used >= modelSpec.dailyImageLimit) {
+          res.json({
+            text: `You have reached today's image generation limit for ${modelSpec.name} (${modelSpec.dailyImageLimit}/${modelSpec.dailyImageLimit} images today). Switch models or try again tomorrow, or continue using ${modelSpec.name} for text, quiz generation, and daily tasks.`,
+            modelId,
+            limitReached: true,
+          });
+          return;
+        }
+
+        const svgPrompt = `Create a crisp, publication-grade, detailed vector SVG illustration for the following request: "${prompt}".
+Requirements:
+- Return ONLY a valid <svg viewBox="0 0 800 500" width="800" height="500" xmlns="http://www.w3.org/2000/svg">...</svg> element (no markdown fences, no commentary).
+- Use layered shapes, clean geometric gradients (<defs><linearGradient>...), crisp typography labels if appropriate, balanced composition, and high aesthetic polish.
+- Never use <script> tags or external URLs.`;
+
+        const svgResp = await ai.models.generateContent({
+          model: modelSpec.geminiModel,
+          contents: svgPrompt,
+          config: {
+            systemInstruction:
+              'You are an expert vector illustrator inside Frost AI. Output only clean, standalone SVG artwork.',
+          },
+        });
+
+        const cleanedSvg = sanitizeSvg(svgResp.text || '');
+        if (cleanedSvg) {
+          const newCount = incrementDailyImageUsage(userId, modelId);
+          const svgBase64 = Buffer.from(cleanedSvg, 'utf-8').toString('base64');
+          const generatedImage = `data:image/svg+xml;base64,${svgBase64}`;
+          res.json({
+            text: `Created illustration using **${modelSpec.name}** (${newCount}/${modelSpec.dailyImageLimit} daily image quota used). You can download it or insert it directly into any quiz question.`,
+            generatedImage,
+            modelId,
+            usage: { usedToday: newCount, dailyLimit: modelSpec.dailyImageLimit },
+          });
+          return;
+        }
+      }
+
+      // Standard multimodal daily assistant / study / quiz helper chat
+      const parts: any[] = [];
+      if (Array.isArray(history) && history.length > 0) {
+        const transcript = history
+          .slice(-10)
+          .map((m: any) => `${m.role === 'user' ? 'User' : 'Frost AI'}: ${m.text}`)
+          .join('\n');
+        parts.push({ text: `Previous conversation context:\n${transcript}\n\nCurrent user message:` });
+      }
+
+      if (Array.isArray(images)) {
+        for (const img of images.slice(0, 4)) {
+          const parsed = typeof img === 'string' ? parseDataUrl(img) : null;
+          if (parsed) {
+            parts.push({ inlineData: { mimeType: parsed.mimeType, data: parsed.data } });
+          }
+        }
+      }
+
+      parts.push({ text: prompt || 'Hello Frost AI, how can you help me today?' });
+
+      const response = await ai.models.generateContent({
+        model: modelSpec.geminiModel,
+        contents: { parts },
+        config: {
+          systemInstruction: modelSpec.systemPersona,
+        },
+      });
+
+      res.json({
+        text: response.text || 'I could not generate a response. Please try again.',
+        modelId,
+      });
+    } catch (err: any) {
+      console.error('Frost AI chat error:', err);
+      res.status(500).json({
+        error: err?.message || 'Frost AI encountered an error processing your request.',
+      });
+    }
+  });
+
+  // Images-to-Questions & Text-to-Questions structured Quiz Generator
+  app.post('/api/frost/generate-quiz', async (req, res) => {
+    try {
+      const {
+        modelId = 'frost-1.5',
+        prompt = '',
+        sourceText = '',
+        images = [],
+        questionCount = 5,
+        questionTypes = ['multiple_choice', 'multiple_select', 'true_false', 'short_answer'],
+        difficulty = 'mixed',
+        defaultPoints = 2,
+      } = req.body || {};
+
+      const modelSpec = FROST_MODELS[modelId] || FROST_MODELS['frost-1.5'];
+      const ai = getAiClient();
+      const clampedCount = Math.min(Math.max(Number(questionCount) || 5, 1), 25);
+      const allowedTypes = Array.isArray(questionTypes) && questionTypes.length > 0
+        ? questionTypes
+        : ['multiple_choice'];
+
+      const instruction = `You are Frost AI (${modelSpec.name}), an expert assessment designer.
+Generate exactly ${clampedCount} high-quality quiz questions from the user's prompt, source text, and/or attached images.
+Allowed question types to use (distribute cleanly across these): ${allowedTypes.join(', ')}.
+Difficulty: ${difficulty}. Default points per question: ${defaultPoints}.
+Rules for each question object:
+- "type": MUST be one of [${allowedTypes.join(', ')}].
+- "promptHtml": Clear HTML question text (supports <b>, <i>, <sup>, <sub> for math/chemistry formulas).
+- "correctionHtml": Detailed explanation/correction shown to the candidate.
+- "points": number (can be decimal like 1.5 or ${defaultPoints}).
+- "difficulty": "easy" | "medium" | "hard".
+- "options": For choice/matching/ordering/categorization types, provide 2 to 5 options with { "text", "isCorrect", "matchTarget", "categoryBucket" }. For multiple_choice/true_false/yes_no/dropdown/image_choice, exactly 1 option has isCorrect=true. For multiple_select, 1-3 options have isCorrect=true.
+- "acceptedAnswers": For short_answer, fill_blank, sentence_correction, acronym_expansion, translation, math_equation, chemical_formula, provide array of 1-3 accepted answers.
+- "numericAnswer": For numeric_input, slider_value, unit_conversion, provide the exact number.
+- "unitExpected": For unit_conversion, provide expected unit string (e.g. "m/s", "km", "kg").
+- "codeLanguage": For code_editor or sql_query, provide language name (e.g. "javascript", "python", "sql").
+- "starterCode": Optional starter code.`;
+
+      const parts: any[] = [];
+      if (Array.isArray(images)) {
+        for (const img of images.slice(0, 5)) {
+          const parsed = typeof img === 'string' ? parseDataUrl(img) : null;
+          if (parsed) {
+            parts.push({ inlineData: { mimeType: parsed.mimeType, data: parsed.data } });
+          }
+        }
+      }
+      parts.push({
+        text: `${instruction}\n\nUser Prompt: ${prompt || 'Create a comprehensive assessment.'}\n\nSource Material / Notes:\n${sourceText || '(Use prompt and/or attached images)'}`,
+      });
+
+      const response = await ai.models.generateContent({
+        model: modelSpec.geminiModel,
+        contents: { parts },
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              title: { type: Type.STRING },
+              description: { type: Type.STRING },
+              questions: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    type: { type: Type.STRING },
+                    promptHtml: { type: Type.STRING },
+                    correctionHtml: { type: Type.STRING },
+                    points: { type: Type.NUMBER },
+                    difficulty: { type: Type.STRING },
+                    options: {
+                      type: Type.ARRAY,
+                      items: {
+                        type: Type.OBJECT,
+                        properties: {
+                          text: { type: Type.STRING },
+                          isCorrect: { type: Type.BOOLEAN },
+                          matchTarget: { type: Type.STRING },
+                          categoryBucket: { type: Type.STRING },
+                        },
+                      },
+                    },
+                    acceptedAnswers: {
+                      type: Type.ARRAY,
+                      items: { type: Type.STRING },
+                    },
+                    numericAnswer: { type: Type.NUMBER },
+                    unitExpected: { type: Type.STRING },
+                    codeLanguage: { type: Type.STRING },
+                    starterCode: { type: Type.STRING },
+                  },
+                },
+              },
+            },
+          },
+        },
+      });
+
+      const parsed = JSON.parse((response.text || '{}').trim());
+      res.json({
+        title: parsed.title || 'Frost AI Generated Assessment',
+        description: parsed.description || 'Generated automatically by Frost AI.',
+        questions: Array.isArray(parsed.questions) ? parsed.questions : [],
+        modelId,
+      });
+    } catch (err: any) {
+      console.error('Frost AI generate-quiz error:', err);
+      res.status(500).json({
+        error: err?.message || 'Failed to generate quiz questions with Frost AI.',
+      });
+    }
+  });
+
+  // Frost AI Automatic / Assisted Rubric Grading
+  app.post('/api/frost/grade', async (req, res) => {
+    try {
+      const {
+        modelId = 'frost-1.5',
+        questionPrompt = '',
+        expectedCorrection = '',
+        candidateAnswer = '',
+        maxPoints = 1,
+        decimalPrecision = 2,
+        strictness = 'balanced',
+      } = req.body || {};
+
+      const modelSpec = FROST_MODELS[modelId] || FROST_MODELS['frost-1.5'];
+      const ai = getAiClient();
+
+      const prompt = `Grade the candidate's response fairly with strictness="${strictness}".
+Max points: ${maxPoints}. Allow decimals up to ${decimalPrecision} decimal places for partial credit.
+Question: ${questionPrompt}
+Reference Answer / Rubric / Correction: ${expectedCorrection || 'Evaluate accuracy, completeness, and clarity.'}
+Candidate Answer: ${typeof candidateAnswer === 'string' ? candidateAnswer : JSON.stringify(candidateAnswer)}
+Return JSON with: earnedPoints (number between 0 and ${maxPoints}), feedback (concise 1-2 sentence grading rationale).`;
+
+      const response = await ai.models.generateContent({
+        model: modelSpec.geminiModel,
+        contents: prompt,
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              earnedPoints: { type: Type.NUMBER },
+              feedback: { type: Type.STRING },
+            },
+          },
+        },
+      });
+
+      const parsed = JSON.parse((response.text || '{}').trim());
+      const factor = Math.pow(10, Number(decimalPrecision) || 2);
+      const rawPoints = Math.min(Math.max(Number(parsed.earnedPoints) || 0, 0), Number(maxPoints) || 1);
+      const earnedPoints = Math.round(rawPoints * factor) / factor;
+
+      res.json({
+        earnedPoints,
+        feedback: parsed.feedback || 'Graded by Frost AI.',
+        modelId,
+      });
+    } catch (err: any) {
+      console.error('Frost AI grade error:', err);
+      res.status(500).json({ error: err?.message || 'Frost AI grading failed.' });
+    }
+  });
+
+  // Frost AI Personalized Exam Feedback Summary
+  app.post('/api/frost/feedback', async (req, res) => {
+    try {
+      const { quizTitle, candidateName, score, maxScore, percentage, missedTopics = [] } = req.body || {};
+      const ai = getAiClient();
+      const response = await ai.models.generateContent({
+        model: 'gemini-3.5-flash-lite',
+        contents: `Write a concise, constructive 3-sentence exam feedback summary for ${candidateName} who scored ${score}/${maxScore} (${percentage}%) on "${quizTitle}". Missed areas: ${missedTopics.slice(0, 5).join('; ') || 'None'}.`,
+      });
+      res.json({ feedback: response.text || '' });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed to generate feedback.' });
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // 4. Mount Vite Dev Middleware or Static Production Build
+  // -------------------------------------------------------------------------
+  if (!isProd) {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distPath = path.resolve(__dirname, 'dist');
+    app.use(express.static(distPath));
+    app.get('*', (_req, res) => {
+      const indexFile = path.join(distPath, 'index.html');
+      if (fs.existsSync(indexFile)) {
+        res.sendFile(indexFile);
+      } else {
+        res.status(404).send('Build not found');
+      }
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // 5. HTTP Server + Real-Time WebSocket Proctoring Server (/ws/proctor)
+  // -------------------------------------------------------------------------
+  const server = http.createServer(app);
+  const wss = new WebSocketServer({ server, path: '/ws/proctor' });
+
+  wss.on('connection', (ws) => {
+    let role: 'creator' | 'student' | null = null;
+    let boundOwnerId: string | null = null;
+    let boundSessionId: string | null = null;
+
+    ws.on('message', (raw) => {
+      try {
+        const msg = JSON.parse(raw.toString());
+        if (!msg || typeof msg.type !== 'string') return;
+
+        if (msg.type === 'creator:subscribe' && msg.ownerId) {
+          role = 'creator';
+          boundOwnerId = String(msg.ownerId);
+          if (!creatorSocketsByOwner.has(boundOwnerId)) {
+            creatorSocketsByOwner.set(boundOwnerId, new Set());
+          }
+          creatorSocketsByOwner.get(boundOwnerId)!.add(ws);
+
+          // Send current active live sessions for this creator immediately
+          const active = Array.from(liveSessions.values()).filter(
+            (s) => s.ownerId === boundOwnerId
+          );
+          ws.send(JSON.stringify({ type: 'proctor:sessions', sessions: active }));
+          return;
+        }
+
+        if (msg.type === 'student:join' && msg.sessionId && msg.ownerId) {
+          role = 'student';
+          boundSessionId = String(msg.sessionId);
+          boundOwnerId = String(msg.ownerId);
+          studentSockets.set(boundSessionId, ws);
+
+          const session: LiveSessionServer = {
+            sessionId: boundSessionId,
+            quizId: String(msg.quizId || ''),
+            quizTitle: String(msg.quizTitle || 'Quiz'),
+            ownerId: boundOwnerId,
+            candidateName: String(msg.candidateName || 'Candidate'),
+            candidateEmail: String(msg.candidateEmail || ''),
+            startedAt: new Date().toISOString(),
+            lastHeartbeatAt: new Date().toISOString(),
+            currentQuestionIndex: 0,
+            totalQuestions: Number(msg.totalQuestions || 0),
+            elapsedSeconds: 0,
+            warningsCount: 0,
+            warnings: [],
+            visitedSites: [],
+            audioTranscripts: [],
+            status: 'active',
+          };
+          liveSessions.set(boundSessionId, session);
+          broadcastToCreator(boundOwnerId, { type: 'proctor:session_update', session });
+          return;
+        }
+
+        if (msg.type === 'student:frame' && boundSessionId) {
+          const session = liveSessions.get(boundSessionId);
+          if (!session) return;
+          session.lastHeartbeatAt = new Date().toISOString();
+          if (typeof msg.faceFrame === 'string') session.latestFaceFrame = msg.faceFrame;
+          if (typeof msg.screenFrame === 'string') session.latestScreenFrame = msg.screenFrame;
+          if (typeof msg.currentQuestionIndex === 'number') {
+            session.currentQuestionIndex = msg.currentQuestionIndex;
+          }
+          if (typeof msg.elapsedSeconds === 'number') {
+            session.elapsedSeconds = msg.elapsedSeconds;
+          }
+          if (msg.warning) {
+            session.warnings.unshift(msg.warning);
+            if (session.warnings.length > 50) session.warnings.pop();
+            session.warningsCount = session.warnings.length;
+            session.status = 'warning';
+          }
+          if (msg.visitedSite) {
+            session.visitedSites.unshift(msg.visitedSite);
+            if (session.visitedSites.length > 40) session.visitedSites.pop();
+          }
+          if (msg.audioTranscript) {
+            session.audioTranscripts.unshift(msg.audioTranscript);
+            if (session.audioTranscripts.length > 50) session.audioTranscripts.pop();
+          }
+          broadcastToCreator(session.ownerId, { type: 'proctor:session_update', session });
+          return;
+        }
+
+        if (msg.type === 'student:leave' && boundSessionId) {
+          const session = liveSessions.get(boundSessionId);
+          if (session) {
+            session.status = msg.submitted ? 'submitted' : 'terminated';
+            broadcastToCreator(session.ownerId, { type: 'proctor:session_removed', sessionId: boundSessionId });
+            liveSessions.delete(boundSessionId);
+          }
+          studentSockets.delete(boundSessionId);
+          return;
+        }
+
+        if (msg.type === 'creator:action' && msg.sessionId) {
+          const targetWs = studentSockets.get(String(msg.sessionId));
+          if (targetWs && targetWs.readyState === WebSocket.OPEN) {
+            targetWs.send(
+              JSON.stringify({
+                type: 'proctor:command',
+                action: msg.action,
+                message: msg.message || 'Proctor notice received.',
+              })
+            );
+          }
+          if (msg.action === 'terminate') {
+            const session = liveSessions.get(String(msg.sessionId));
+            if (session) {
+              session.status = 'terminated';
+              broadcastToCreator(session.ownerId, { type: 'proctor:session_update', session });
+            }
+          }
+        }
+      } catch {
+        // Ignore malformed socket frames
+      }
+    });
+
+    ws.on('close', () => {
+      if (role === 'creator' && boundOwnerId) {
+        creatorSocketsByOwner.get(boundOwnerId)?.delete(ws);
+      }
+      if (role === 'student' && boundSessionId) {
+        studentSockets.delete(boundSessionId);
+        const session = liveSessions.get(boundSessionId);
+        if (session && session.status !== 'submitted') {
+          broadcastToCreator(session.ownerId, {
+            type: 'proctor:session_removed',
+            sessionId: boundSessionId,
+          });
+          liveSessions.delete(boundSessionId);
+        }
+      }
+    });
+  });
+
+  server.listen(PORT, '0.0.0.0', () => {
+    console.log(`FrostQuiz server running on http://0.0.0.0:${PORT}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Failed to start server:', err);
+  process.exit(1);
+});

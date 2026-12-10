@@ -1,0 +1,910 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  FrostChatThread,
+  FrostMessage,
+  FrostModelId,
+  QuestionTypeId,
+  QuizQuestion,
+} from '../types';
+import { QUESTION_TYPES, createDefaultQuestion } from '../data/questionTypes';
+import { compressImageFile, generateSafeId, stripHtmlToText } from '../utils/sanitize';
+import {
+  Send,
+  ImagePlus,
+  Plus,
+  Trash2,
+  Sparkles,
+  FileQuestion,
+  MessageSquare,
+  Download,
+  X,
+  CheckCircle2,
+  Snowflake,
+  Wand2,
+} from 'lucide-react';
+
+interface FrostAIViewProps {
+  userId: string;
+  threads: FrostChatThread[];
+  activeThreadId: string | null;
+  onSelectThread: (id: string) => void;
+  onCreateThread: (modelId: FrostModelId) => Promise<FrostChatThread>;
+  onSaveThread: (thread: FrostChatThread) => Promise<void>;
+  onDeleteThread: (id: string) => Promise<void>;
+  onImportQuestionsToQuiz: (
+    title: string,
+    description: string,
+    questions: QuizQuestion[],
+    createNew: boolean
+  ) => void;
+  hasActiveQuiz: boolean;
+}
+
+const FROST_MODEL_CARDS: {
+  id: FrostModelId;
+  name: string;
+  summary: string;
+  capabilities: string;
+  canCreateImages: boolean;
+}[] = [
+  {
+    id: 'glace-1.0',
+    name: 'Glace 1.0',
+    summary: 'Daily tasks, study help & image creation',
+    capabilities: 'Daily tasks · Image creation (25/day) · Quiz generation',
+    canCreateImages: true,
+  },
+  {
+    id: 'sub-zero-0.5',
+    name: 'Sub Zero 0.5',
+    summary: 'Ultra-fast daily tasks & quick extraction',
+    capabilities: 'Daily tasks · Text & Image to Questions · Text only',
+    canCreateImages: false,
+  },
+  {
+    id: 'frost-1.5',
+    name: 'Frost 1.5',
+    summary: 'Deep reasoning, quiz design & image creation',
+    capabilities: 'Advanced tasks · Image creation (12/day limit) · Rubric AI',
+    canCreateImages: true,
+  },
+];
+
+export const FrostAIView: React.FC<FrostAIViewProps> = ({
+  userId,
+  threads,
+  activeThreadId,
+  onSelectThread,
+  onCreateThread,
+  onSaveThread,
+  onDeleteThread,
+  onImportQuestionsToQuiz,
+  hasActiveQuiz,
+}) => {
+  const [mode, setMode] = useState<'chat' | 'quiz_generator'>('chat');
+  const [selectedModel, setSelectedModel] = useState<FrostModelId>('glace-1.0');
+  const [usage, setUsage] = useState<
+    Record<string, { usedToday: number; dailyLimit: number; canGenerateImages: boolean }>
+  >({});
+
+  // Chat state
+  const [promptInput, setPromptInput] = useState('');
+  const [chatImages, setChatImages] = useState<string[]>([]);
+  const [createImageToggle, setCreateImageToggle] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [chatError, setChatError] = useState<string | null>(null);
+  const chatEndRef = useRef<HTMLDivElement>(null);
+
+  // Quiz generator state
+  const [genPrompt, setGenPrompt] = useState('');
+  const [genSourceText, setGenSourceText] = useState('');
+  const [genImages, setGenImages] = useState<string[]>([]);
+  const [genCount, setGenCount] = useState(5);
+  const [genDifficulty, setGenDifficulty] = useState<'easy' | 'medium' | 'hard' | 'mixed'>('mixed');
+  const [genPoints, setGenPoints] = useState(2);
+  const [genTypes, setGenTypes] = useState<QuestionTypeId[]>([
+    'multiple_choice',
+    'multiple_select',
+    'true_false',
+    'short_answer',
+  ]);
+  const [generatingQuiz, setGeneratingQuiz] = useState(false);
+  const [generatedDraft, setGeneratedDraft] = useState<{
+    title: string;
+    description: string;
+    questions: QuizQuestion[];
+  } | null>(null);
+  const [genError, setGenError] = useState<string | null>(null);
+
+  const activeThread = threads.find((t) => t.id === activeThreadId) || threads[0] || null;
+
+  useEffect(() => {
+    fetch(`/api/frost/usage?userId=${encodeURIComponent(userId)}`)
+      .then((r) => r.json())
+      .then((d) => {
+        if (d?.models) setUsage(d.models);
+      })
+      .catch(() => {});
+  }, [userId]);
+
+  useEffect(() => {
+    chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [activeThread?.messages.length]);
+
+  const currentModelSpec = FROST_MODEL_CARDS.find((m) => m.id === selectedModel) || FROST_MODEL_CARDS[0];
+  const currentUsage = usage[selectedModel];
+
+  const handleAttachImages = async (
+    files: FileList | null,
+    setter: React.Dispatch<React.SetStateAction<string[]>>
+  ) => {
+    if (!files) return;
+    const added: string[] = [];
+    for (const file of Array.from(files).slice(0, 4)) {
+      const compressed = await compressImageFile(file, 960, 0.8);
+      added.push(compressed);
+    }
+    setter((prev) => [...prev, ...added].slice(0, 5));
+  };
+
+  const handleSendChat = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if ((!promptInput.trim() && chatImages.length === 0) || sending) return;
+
+    setChatError(null);
+    setSending(true);
+    try {
+      let thread = activeThread;
+      if (!thread) {
+        thread = await onCreateThread(selectedModel);
+      }
+
+      const userMsg: FrostMessage = {
+        id: generateSafeId('msg'),
+        role: 'user',
+        text: promptInput.trim() || (createImageToggle ? 'Create an illustration' : 'Analyze attached image'),
+        modelId: selectedModel,
+        timestamp: new Date().toISOString(),
+        attachedImages: chatImages.length > 0 ? chatImages : undefined,
+      };
+
+      const optimisticMessages = [...thread.messages, userMsg];
+      const nextTitle =
+        thread.messages.length === 0
+          ? (promptInput.trim() || 'Image Analysis').slice(0, 56)
+          : thread.title;
+
+      const updatedUserThread: FrostChatThread = {
+        ...thread,
+        title: nextTitle,
+        modelId: selectedModel,
+        messages: optimisticMessages,
+      };
+      await onSaveThread(updatedUserThread);
+
+      const sentPrompt = promptInput.trim();
+      const sentImages = [...chatImages];
+      const wantImg = createImageToggle;
+      setPromptInput('');
+      setChatImages([]);
+
+      const res = await fetch('/api/frost/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          modelId: selectedModel,
+          prompt: sentPrompt,
+          history: optimisticMessages.slice(-8).map((m) => ({ role: m.role, text: m.text })),
+          images: sentImages,
+          createImage: wantImg,
+          userId,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data?.error || 'Frost AI request failed.');
+      }
+
+      if (data.usage) {
+        setUsage((prev) => ({
+          ...prev,
+          [selectedModel]: {
+            ...prev[selectedModel],
+            usedToday: data.usage.usedToday,
+            dailyLimit: data.usage.dailyLimit,
+          },
+        }));
+      }
+
+      const aiMsg: FrostMessage = {
+        id: generateSafeId('msg'),
+        role: 'assistant',
+        text: data.text || 'Done.',
+        modelId: selectedModel,
+        timestamp: new Date().toISOString(),
+        generatedImage: data.generatedImage,
+      };
+
+      await onSaveThread({
+        ...updatedUserThread,
+        messages: [...optimisticMessages, aiMsg],
+      });
+    } catch (err: any) {
+      setChatError(err?.message || 'Unable to reach Frost AI.');
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleGenerateQuiz = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!genPrompt.trim() && !genSourceText.trim() && genImages.length === 0) {
+      setGenError('Provide a prompt, paste text notes, or upload at least one image.');
+      return;
+    }
+    setGenError(null);
+    setGeneratingQuiz(true);
+    try {
+      const res = await fetch('/api/frost/generate-quiz', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          modelId: selectedModel,
+          prompt: genPrompt,
+          sourceText: genSourceText,
+          images: genImages,
+          questionCount: genCount,
+          questionTypes: genTypes,
+          difficulty: genDifficulty,
+          defaultPoints: genPoints,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data?.error || 'Failed to generate questions.');
+      }
+
+      const normalized: QuizQuestion[] = (data.questions || []).map((raw: any) => {
+        const typeId = (QUESTION_TYPES.some((t) => t.id === raw.type)
+          ? raw.type
+          : 'multiple_choice') as QuestionTypeId;
+        const base = createDefaultQuestion(typeId, Number(raw.points) || genPoints);
+        const mappedOptions =
+          Array.isArray(raw.options) && raw.options.length > 0
+            ? raw.options.map((o: any, idx: number) => ({
+                id: generateSafeId('opt'),
+                html: o.text || o.html || `Option ${idx + 1}`,
+                isCorrect: Boolean(o.isCorrect),
+                matchTarget: o.matchTarget,
+                categoryBucket: o.categoryBucket,
+                orderIndex: idx,
+                points: o.isCorrect ? Number(raw.points) || genPoints : 0,
+              }))
+            : base.options;
+
+        return {
+          ...base,
+          promptHtml: raw.promptHtml || base.promptHtml,
+          correctionHtml: raw.correctionHtml || base.correctionHtml,
+          points: Number(raw.points) || genPoints,
+          difficulty: ['easy', 'medium', 'hard'].includes(raw.difficulty) ? raw.difficulty : 'medium',
+          options: mappedOptions,
+          acceptedAnswers:
+            Array.isArray(raw.acceptedAnswers) && raw.acceptedAnswers.length > 0
+              ? raw.acceptedAnswers
+              : base.acceptedAnswers,
+          numericAnswer: typeof raw.numericAnswer === 'number' ? raw.numericAnswer : base.numericAnswer,
+          unitExpected: raw.unitExpected || base.unitExpected,
+          codeLanguage: raw.codeLanguage || base.codeLanguage,
+          starterCode: raw.starterCode || base.starterCode,
+        };
+      });
+
+      setGeneratedDraft({
+        title: data.title || 'Frost AI Quiz',
+        description: data.description || '',
+        questions: normalized,
+      });
+    } catch (err: any) {
+      setGenError(err?.message || 'Frost AI failed to generate questions.');
+    } finally {
+      setGeneratingQuiz(false);
+    }
+  };
+
+  const toggleGenType = (id: QuestionTypeId) => {
+    setGenTypes((prev) =>
+      prev.includes(id) ? (prev.length > 1 ? prev.filter((t) => t !== id) : prev) : [...prev, id]
+    );
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Header + Model Selector */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-5">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-lg bg-sky-600 text-white flex items-center justify-center shrink-0">
+              <Snowflake className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 className="text-lg font-semibold text-slate-900 dark:text-white">Frost AI Studio</h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Daily life assistant with chat history, image creation, images-to-questions, and text-to-questions
+              </p>
+            </div>
+          </div>
+
+          <div className="inline-flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-950 rounded-lg border border-slate-200 dark:border-slate-800">
+            <button
+              type="button"
+              onClick={() => setMode('chat')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                mode === 'chat'
+                  ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
+                  : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              <MessageSquare className="w-3.5 h-3.5" />
+              Frost Chat &amp; Daily Tasks
+            </button>
+            <button
+              type="button"
+              onClick={() => setMode('quiz_generator')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                mode === 'quiz_generator'
+                  ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
+                  : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              <FileQuestion className="w-3.5 h-3.5" />
+              AI Quiz Creator (Text &amp; Images)
+            </button>
+          </div>
+        </div>
+
+        {/* 3 Frost AI Models */}
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          {FROST_MODEL_CARDS.map((m) => {
+            const active = selectedModel === m.id;
+            const modelUse = usage[m.id];
+            return (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => {
+                  setSelectedModel(m.id);
+                  if (!m.canCreateImages) setCreateImageToggle(false);
+                }}
+                className={`text-left p-3.5 rounded-lg border transition-colors space-y-1 ${
+                  active
+                    ? 'border-sky-600 bg-sky-50/60 dark:bg-sky-950/40'
+                    : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-sm font-semibold text-slate-900 dark:text-white">{m.name}</span>
+                  {m.canCreateImages && modelUse && (
+                    <span className="text-[11px] font-mono tabular-nums text-slate-500">
+                      {modelUse.usedToday}/{modelUse.dailyLimit} imgs
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs text-slate-600 dark:text-slate-300">{m.summary}</p>
+                <p className="text-[11px] text-slate-400">{m.capabilities}</p>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* MODE 1: CHAT & DAILY LIFE ASSISTANT WITH HISTORY */}
+      {mode === 'chat' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          {/* History Sidebar */}
+          <div className="lg:col-span-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+            <div className="p-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+              <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                Frost AI History ({threads.length})
+              </span>
+              <button
+                type="button"
+                onClick={() => onCreateThread(selectedModel)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-white bg-sky-600 hover:bg-sky-700 rounded-md"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                New Chat
+              </button>
+            </div>
+            <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-[540px] overflow-y-auto">
+              {threads.length === 0 ? (
+                <div className="p-5 text-xs text-slate-500 text-center">
+                  Start a conversation to save your Frost AI history.
+                </div>
+              ) : (
+                threads.map((t) => {
+                  const active = activeThread?.id === t.id;
+                  return (
+                    <div
+                      key={t.id}
+                      onClick={() => onSelectThread(t.id)}
+                      className={`p-3 cursor-pointer flex items-center justify-between gap-2 transition-colors ${
+                        active
+                          ? 'bg-sky-50/80 dark:bg-sky-950/40'
+                          : 'hover:bg-slate-50 dark:hover:bg-slate-800/50'
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="text-xs font-medium text-slate-900 dark:text-white truncate">
+                          {t.title}
+                        </div>
+                        <div className="text-[11px] text-slate-400">
+                          {t.modelId} &middot; {t.messages.length} msgs
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onDeleteThread(t.id);
+                        }}
+                        className="p-1 text-slate-400 hover:text-red-600 shrink-0"
+                        title="Delete chat"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+
+          {/* Chat Workspace */}
+          <div className="lg:col-span-9 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl flex flex-col h-[620px] overflow-hidden">
+            <div className="flex-1 overflow-y-auto p-6 space-y-5">
+              {!activeThread || activeThread.messages.length === 0 ? (
+                <div className="h-full flex flex-col items-center justify-center text-center max-w-md mx-auto space-y-4">
+                  <div className="w-12 h-12 rounded-xl bg-sky-50 dark:bg-sky-950/60 text-sky-600 flex items-center justify-center">
+                    <Snowflake className="w-6 h-6" />
+                  </div>
+                  <div className="space-y-1">
+                    <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+                      Ask Frost AI ({currentModelSpec.name})
+                    </h3>
+                    <p className="text-sm text-slate-500">
+                      Get help with daily planning, homework, writing, image analysis, or create custom visual diagrams and illustrations.
+                    </p>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 w-full pt-2">
+                    {[
+                      'Plan a 7-day study schedule for finals',
+                      'Draft a professional parent-teacher email',
+                      'Create an illustration of the water cycle',
+                      'Explain photosynthesis in simple steps',
+                    ].map((sample) => (
+                      <button
+                        key={sample}
+                        type="button"
+                        onClick={() => setPromptInput(sample)}
+                        className="p-2.5 text-left text-xs text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-800 rounded-lg hover:border-sky-600 transition-colors"
+                      >
+                        {sample}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                activeThread.messages.map((m) => (
+                  <div
+                    key={m.id}
+                    className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}
+                  >
+                    <div
+                      className={`max-w-[82%] rounded-xl px-4 py-3 space-y-2.5 text-sm leading-relaxed ${
+                        m.role === 'user'
+                          ? 'bg-sky-600 text-white'
+                          : 'bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-200'
+                      }`}
+                    >
+                      <div className="text-[11px] opacity-75">
+                        {m.role === 'user' ? 'You' : `Frost AI · ${m.modelId}`}
+                      </div>
+                      {m.attachedImages && m.attachedImages.length > 0 && (
+                        <div className="flex flex-wrap gap-2">
+                          {m.attachedImages.map((img, i) => (
+                            <img
+                              key={i}
+                              src={img}
+                              alt="Uploaded"
+                              referrerPolicy="no-referrer"
+                              className="h-28 rounded-lg object-cover border border-white/20"
+                            />
+                          ))}
+                        </div>
+                      )}
+                      <div className="whitespace-pre-wrap">{m.text}</div>
+                      {m.generatedImage && (
+                        <div className="space-y-2 pt-1">
+                          <img
+                            src={m.generatedImage}
+                            alt="Frost AI generated illustration"
+                            referrerPolicy="no-referrer"
+                            className="w-full max-w-lg rounded-lg border border-slate-200 dark:border-slate-700 bg-white"
+                          />
+                          <a
+                            href={m.generatedImage}
+                            download={`frost-ai-${m.id}.svg`}
+                            className="inline-flex items-center gap-1.5 text-xs font-medium text-sky-600 dark:text-sky-400 hover:underline"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            Download Artwork
+                          </a>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ))
+              )}
+              <div ref={chatEndRef} />
+            </div>
+
+            {chatError && (
+              <div className="mx-4 mb-2 px-3.5 py-2 text-xs text-red-700 bg-red-50 dark:bg-red-950/40 dark:text-red-300 border border-red-200 dark:border-red-900 rounded-lg">
+                {chatError}
+              </div>
+            )}
+
+            {/* Chat Input Form */}
+            <form
+              onSubmit={handleSendChat}
+              className="p-4 border-t border-slate-200 dark:border-slate-800 space-y-3 bg-slate-50/50 dark:bg-slate-950/50"
+            >
+              {chatImages.length > 0 && (
+                <div className="flex flex-wrap gap-2">
+                  {chatImages.map((img, i) => (
+                    <div key={i} className="relative">
+                      <img
+                        src={img}
+                        alt="Attached preview"
+                        referrerPolicy="no-referrer"
+                        className="h-16 w-16 object-cover rounded-lg border border-slate-200 dark:border-slate-700"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setChatImages((prev) => prev.filter((_, idx) => idx !== i))}
+                        className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-slate-900 text-white flex items-center justify-center"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="flex items-center gap-2">
+                <label
+                  title="Attach image(s)"
+                  className="p-2.5 text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 rounded-lg cursor-pointer shrink-0"
+                >
+                  <ImagePlus className="w-4 h-4" />
+                  <input
+                    type="file"
+                    accept="image/*"
+                    multiple
+                    className="hidden"
+                    onChange={(e) => handleAttachImages(e.target.files, setChatImages)}
+                  />
+                </label>
+
+                {currentModelSpec.canCreateImages && (
+                  <button
+                    type="button"
+                    onClick={() => setCreateImageToggle(!createImageToggle)}
+                    className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+                      createImageToggle
+                        ? 'bg-sky-600 text-white border-sky-600'
+                        : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                    }`}
+                  >
+                    <Wand2 className="w-3.5 h-3.5" />
+                    Create Image
+                    {currentUsage && (
+                      <span className="font-mono text-[10px] opacity-80">
+                        ({currentUsage.dailyLimit - currentUsage.usedToday} left)
+                      </span>
+                    )}
+                  </button>
+                )}
+
+                <input
+                  type="text"
+                  value={promptInput}
+                  onChange={(e) => setPromptInput(e.target.value)}
+                  placeholder={
+                    createImageToggle
+                      ? `Describe an image or diagram for ${currentModelSpec.name} to create...`
+                      : `Message Frost AI (${currentModelSpec.name})...`
+                  }
+                  className="flex-1 px-3.5 py-2.5 text-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-600/30"
+                />
+
+                <button
+                  type="submit"
+                  disabled={sending}
+                  className="inline-flex items-center gap-1.5 px-4 py-2.5 text-sm font-medium text-white bg-sky-600 hover:bg-sky-700 rounded-lg disabled:opacity-50 whitespace-nowrap shrink-0"
+                >
+                  <Send className="w-4 h-4" />
+                  {sending ? 'Thinking...' : 'Send'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODE 2: AI QUIZ CREATOR (PROMPT, TEXT-TO-QUESTIONS, IMAGES-TO-QUESTIONS) */}
+      {mode === 'quiz_generator' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <form
+            onSubmit={handleGenerateQuiz}
+            className="lg:col-span-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-5"
+          >
+            <div>
+              <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+                Generate Quiz with Frost AI ({currentModelSpec.name})
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Type a prompt, paste text material, or upload worksheet/textbook images to automatically build structured questions.
+              </p>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                Topic Prompt
+              </label>
+              <input
+                type="text"
+                value={genPrompt}
+                onChange={(e) => setGenPrompt(e.target.value)}
+                placeholder="e.g. Organic Chemistry functional groups with reaction formulas and explanations"
+                className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                Text to Questions (Optional Source Notes / Passage)
+              </label>
+              <textarea
+                rows={4}
+                value={genSourceText}
+                onChange={(e) => setGenSourceText(e.target.value)}
+                placeholder="Paste lecture notes, syllabus excerpts, or reading passages here..."
+                className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+              />
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Images to Questions (Upload Textbook Pages, Diagrams, Notes)
+                </label>
+                <label className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-sky-700 dark:text-sky-300 bg-sky-50 dark:bg-sky-950/50 rounded-lg cursor-pointer">
+                  <ImagePlus className="w-3.5 h-3.5" />
+                  Upload Images
+                  <input
+                    type="file"
+                    accept="image/*"
+                    multiple
+                    className="hidden"
+                    onChange={(e) => handleAttachImages(e.target.files, setGenImages)}
+                  />
+                </label>
+              </div>
+              {genImages.length > 0 && (
+                <div className="flex flex-wrap gap-2">
+                  {genImages.map((img, i) => (
+                    <div key={i} className="relative">
+                      <img
+                        src={img}
+                        alt="Quiz source"
+                        referrerPolicy="no-referrer"
+                        className="h-20 w-20 object-cover rounded-lg border border-slate-200 dark:border-slate-700"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setGenImages((prev) => prev.filter((_, idx) => idx !== i))}
+                        className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-slate-900 text-white flex items-center justify-center"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="grid grid-cols-3 gap-3">
+              <div className="space-y-1">
+                <label className="text-xs font-medium text-slate-600 dark:text-slate-400">
+                  Questions
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={25}
+                  value={genCount}
+                  onChange={(e) => setGenCount(Number(e.target.value) || 5)}
+                  className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs font-medium text-slate-600 dark:text-slate-400">
+                  Difficulty
+                </label>
+                <select
+                  value={genDifficulty}
+                  onChange={(e) => setGenDifficulty(e.target.value as any)}
+                  className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+                >
+                  <option value="mixed">Mixed</option>
+                  <option value="easy">Easy</option>
+                  <option value="medium">Medium</option>
+                  <option value="hard">Hard</option>
+                </select>
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs font-medium text-slate-600 dark:text-slate-400">
+                  Points Each
+                </label>
+                <input
+                  type="number"
+                  step="0.25"
+                  min={0.25}
+                  value={genPoints}
+                  onChange={(e) => setGenPoints(parseFloat(e.target.value) || 2)}
+                  className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                Target Question Types ({genTypes.length} selected)
+              </label>
+              <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto p-2.5 rounded-lg border border-slate-200 dark:border-slate-800">
+                {QUESTION_TYPES.map((t) => {
+                  const selected = genTypes.includes(t.id);
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => toggleGenType(t.id)}
+                      className={`px-2.5 py-1 text-xs rounded-md border transition-colors ${
+                        selected
+                          ? 'bg-sky-600 text-white border-sky-600'
+                          : 'bg-white dark:bg-slate-950 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-slate-400'
+                      }`}
+                    >
+                      {t.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {genError && (
+              <div className="p-3 text-xs text-red-700 bg-red-50 dark:bg-red-950/40 dark:text-red-300 border border-red-200 dark:border-red-900 rounded-lg">
+                {genError}
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={generatingQuiz}
+              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-sky-600 hover:bg-sky-700 rounded-lg disabled:opacity-50"
+            >
+              <Sparkles className="w-4 h-4" />
+              {generatingQuiz ? 'Frost AI is generating questions...' : 'Generate Quiz Questions'}
+            </button>
+          </form>
+
+          {/* Preview Generated Questions */}
+          <div className="lg:col-span-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
+            {!generatedDraft ? (
+              <div className="py-16 text-center space-y-2 text-slate-500">
+                <FileQuestion className="w-8 h-8 mx-auto text-slate-300 dark:text-slate-700" />
+                <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
+                  Generated questions preview will appear here
+                </p>
+                <p className="text-xs max-w-sm mx-auto">
+                  Upload a photo of lecture notes, paste study text, or enter any topic prompt and let Frost AI draft ready-to-publish questions.
+                </p>
+              </div>
+            ) : (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
+                  <div>
+                    <h4 className="text-base font-semibold text-slate-900 dark:text-white">
+                      {generatedDraft.title}
+                    </h4>
+                    <p className="text-xs text-slate-500">
+                      {generatedDraft.questions.length} generated questions ready to import
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {hasActiveQuiz && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onImportQuestionsToQuiz(
+                            generatedDraft.title,
+                            generatedDraft.description,
+                            generatedDraft.questions,
+                            false
+                          )
+                        }
+                        className="px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800"
+                      >
+                        Append to Current Quiz
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onImportQuestionsToQuiz(
+                          generatedDraft.title,
+                          generatedDraft.description,
+                          generatedDraft.questions,
+                          true
+                        )
+                      }
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-sky-600 hover:bg-sky-700 rounded-lg"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      Create New Quiz
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-3 max-h-[520px] overflow-y-auto pr-1">
+                  {generatedDraft.questions.map((q, i) => (
+                    <div
+                      key={q.id}
+                      className="p-4 rounded-lg border border-slate-200 dark:border-slate-800 space-y-2"
+                    >
+                      <div className="flex items-center justify-between text-xs text-slate-500">
+                        <span className="font-mono font-semibold text-slate-800 dark:text-slate-200">
+                          Q{i + 1} · {q.type.replace(/_/g, ' ')}
+                        </span>
+                        <span className="font-mono tabular-nums">{q.points} pts</span>
+                      </div>
+                      <p className="text-sm font-medium text-slate-900 dark:text-white">
+                        {stripHtmlToText(q.promptHtml)}
+                      </p>
+                      {q.options.length > 0 && (
+                        <ul className="space-y-1 pl-4 text-xs text-slate-600 dark:text-slate-300 list-disc">
+                          {q.options.map((o) => (
+                            <li key={o.id} className={o.isCorrect ? 'font-semibold text-emerald-700 dark:text-emerald-400' : ''}>
+                              {stripHtmlToText(o.html)} {o.isCorrect ? '(Correct)' : ''}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                      {q.acceptedAnswers && q.acceptedAnswers.length > 0 && (
+                        <div className="text-xs text-emerald-700 dark:text-emerald-400">
+                          Expected: {q.acceptedAnswers.join(', ')}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

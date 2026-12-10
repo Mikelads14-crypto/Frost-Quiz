@@ -1,0 +1,282 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net: default deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Global Primitive Helpers
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidString(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
+    function isValidNonEmptyString(val, maxLen) {
+      return val is string && val.size() >= 1 && val.size() <= maxLen;
+    }
+
+    // Entity Validation Blueprints
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'photoURL', 'preferredModel', 'createdAt', 'updatedAt'])
+        && data.uid == request.auth.uid
+        && data.uid == userId
+        && isValidId(data.uid)
+        && isValidNonEmptyString(data.displayName, 120)
+        && isValidNonEmptyString(data.email, 200)
+        && (!('photoURL' in data) || isValidString(data.photoURL, 500))
+        && (!('preferredModel' in data) || data.preferredModel in ['glace-1.0', 'sub-zero-0.5', 'frost-1.5'])
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidQuiz(data, quizId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'title', 'shortCode', 'longSlug',
+          'status', 'questions', 'config', 'totalPoints', 'submissionCount',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'title', 'description', 'shortCode', 'longSlug',
+          'status', 'questions', 'config', 'totalPoints', 'submissionCount',
+          'createdAt', 'updatedAt'
+        ])
+        && data.id == quizId
+        && isValidId(data.id)
+        && data.ownerId == request.auth.uid
+        && isValidId(data.ownerId)
+        && isValidNonEmptyString(data.title, 240)
+        && (!('description' in data) || isValidString(data.description, 4000))
+        && isValidNonEmptyString(data.shortCode, 32)
+        && data.shortCode.matches('^[a-zA-Z0-9_\\-]+$')
+        && isValidNonEmptyString(data.longSlug, 160)
+        && data.longSlug.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.status in ['draft', 'published', 'archived']
+        && data.questions is list
+        && data.questions.size() <= 200
+        && (data.questions.size() == 0 || data.questions[0] is map)
+        && data.config is map
+        && data.totalPoints is number
+        && data.totalPoints >= 0
+        && data.submissionCount is int
+        && data.submissionCount >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSubmission(data, quizId, submissionId) {
+      return data.keys().hasAll([
+          'id', 'quizId', 'quizOwnerId', 'candidateName', 'candidateEmail',
+          'answers', 'grades', 'score', 'maxScore', 'percentage', 'passed',
+          'gradingStatus', 'proctorWarningsCount', 'timeSpentSeconds',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'quizId', 'quizOwnerId', 'candidateName', 'candidateEmail',
+          'submittedByUid', 'answers', 'grades', 'score', 'maxScore',
+          'percentage', 'passed', 'gradingStatus', 'proctorWarningsCount',
+          'proctorWarnings', 'visitedSites', 'audioTranscripts', 'evidenceUrls',
+          'timeSpentSeconds', 'createdAt', 'updatedAt'
+        ])
+        && data.id == submissionId
+        && isValidId(data.id)
+        && data.quizId == quizId
+        && isValidId(data.quizId)
+        && isValidId(data.quizOwnerId)
+        && isValidNonEmptyString(data.candidateName, 160)
+        && isValidNonEmptyString(data.candidateEmail, 200)
+        && (!('submittedByUid' in data) || isValidString(data.submittedByUid, 128))
+        && data.answers is map
+        && data.grades is map
+        && data.score is number
+        && data.maxScore is number
+        && data.maxScore >= 0
+        && data.percentage is number
+        && data.percentage >= 0
+        && data.percentage <= 100
+        && data.passed is bool
+        && data.gradingStatus in ['auto_graded', 'pending_manual', 'graded']
+        && data.proctorWarningsCount is int
+        && data.proctorWarningsCount >= 0
+        && (!('proctorWarnings' in data) || (data.proctorWarnings is list && data.proctorWarnings.size() <= 300 && (data.proctorWarnings.size() == 0 || data.proctorWarnings[0] is map)))
+        && (!('visitedSites' in data) || (data.visitedSites is list && data.visitedSites.size() <= 200 && (data.visitedSites.size() == 0 || data.visitedSites[0] is map)))
+        && (!('audioTranscripts' in data) || (data.audioTranscripts is list && data.audioTranscripts.size() <= 300 && (data.audioTranscripts.size() == 0 || data.audioTranscripts[0] is map)))
+        && (!('evidenceUrls' in data) || (data.evidenceUrls is list && data.evidenceUrls.size() <= 60 && (data.evidenceUrls.size() == 0 || data.evidenceUrls[0] is map)))
+        && data.timeSpentSeconds is int
+        && data.timeSpentSeconds >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFrostChat(data, userId, chatId) {
+      return data.keys().hasAll(['id', 'userId', 'title', 'modelId', 'messages', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'userId', 'title', 'modelId', 'messages', 'createdAt', 'updatedAt'])
+        && data.id == chatId
+        && isValidId(data.id)
+        && data.userId == request.auth.uid
+        && data.userId == userId
+        && isValidNonEmptyString(data.title, 200)
+        && data.modelId in ['glace-1.0', 'sub-zero-0.5', 'frost-1.5']
+        && data.messages is list
+        && data.messages.size() <= 200
+        && (data.messages.size() == 0 || data.messages[0] is map)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Collection: /users/{userId}
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoURL', 'preferredModel', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      // Subcollection: /users/{userId}/frostChats/{chatId}
+      match /frostChats/{chatId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(chatId);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(chatId)
+          && isValidFrostChat(incoming(), userId, chatId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(chatId)
+          && isValidFrostChat(incoming(), userId, chatId)
+          && incoming().id == existing().id
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'modelId', 'messages', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(chatId);
+      }
+    }
+
+    // Collection: /quizzes/{quizId}
+    match /quizzes/{quizId} {
+      allow get: if isValidId(quizId) && (
+        resource == null ||
+        (isSignedIn() && existing().ownerId == request.auth.uid) ||
+        existing().status == 'published'
+      );
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isSignedIn()
+        && isValidId(quizId)
+        && isValidQuiz(incoming(), quizId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(quizId)
+        && isValidQuiz(incoming(), quizId)
+        && existing().ownerId == request.auth.uid
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'description', 'shortCode', 'longSlug', 'status',
+            'questions', 'config', 'totalPoints', 'updatedAt'
+          ]) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['submissionCount', 'updatedAt'])
+        );
+      allow delete: if isSignedIn()
+        && isValidId(quizId)
+        && existing().ownerId == request.auth.uid;
+
+      // Subcollection: /quizzes/{quizId}/submissions/{submissionId}
+      match /submissions/{submissionId} {
+        function getParentQuiz() {
+          return get(/databases/$(database)/documents/quizzes/$(quizId)).data;
+        }
+
+        function parentQuizExists() {
+          return exists(/databases/$(database)/documents/quizzes/$(quizId));
+        }
+
+        allow get: if isSignedIn()
+          && isValidId(quizId)
+          && isValidId(submissionId)
+          && (
+            resource == null ||
+            existing().quizOwnerId == request.auth.uid ||
+            ('submittedByUid' in existing() && existing().submittedByUid == request.auth.uid)
+          );
+
+        allow list: if isSignedIn()
+          && resource.data.quizOwnerId == request.auth.uid;
+
+        allow create: if isSignedIn()
+          && isValidId(quizId)
+          && isValidId(submissionId)
+          && isValidSubmission(incoming(), quizId, submissionId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && parentQuizExists()
+          && incoming().quizOwnerId == getParentQuiz().ownerId
+          && (
+            getParentQuiz().ownerId == request.auth.uid ||
+            (
+              getParentQuiz().status == 'published' &&
+              'submittedByUid' in incoming() &&
+              incoming().submittedByUid == request.auth.uid
+            )
+          );
+
+        allow update: if isSignedIn()
+          && isValidId(quizId)
+          && isValidId(submissionId)
+          && isValidSubmission(incoming(), quizId, submissionId)
+          && existing().quizOwnerId == request.auth.uid
+          && incoming().id == existing().id
+          && incoming().quizId == existing().quizId
+          && incoming().quizOwnerId == existing().quizOwnerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'grades', 'score', 'maxScore', 'percentage', 'passed', 'gradingStatus', 'updatedAt'
+            ])
+          );
+
+        allow delete: if isSignedIn()
+          && isValidId(quizId)
+          && isValidId(submissionId)
+          && existing().quizOwnerId == request.auth.uid;
+      }
+    }
+  }
+}

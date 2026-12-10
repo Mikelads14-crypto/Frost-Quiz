@@ -1,0 +1,1271 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { onAuthStateChanged, signOut, User } from 'firebase/auth';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+} from 'firebase/firestore';
+import { auth, db, handleFirestoreError, OperationType } from './firebase';
+import {
+  FrostChatThread,
+  FrostModelId,
+  LiveProctorSession,
+  QuizDocument,
+  QuizQuestion,
+  SubmissionDocument,
+} from './types';
+import { DEFAULT_QUIZ_CONFIG } from './data/quizConfigs';
+import { createDefaultQuestion } from './data/questionTypes';
+import { generateSafeId, slugifyTitle } from './utils/sanitize';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { AuthView } from './components/AuthView';
+import { QuizBuilderView } from './components/QuizBuilderView';
+import { FrostAIView } from './components/FrostAIView';
+import { ExamRunnerView } from './components/ExamRunnerView';
+import { LiveProctoringView } from './components/LiveProctoringView';
+import { AnalyticsView } from './components/AnalyticsView';
+import {
+  Snowflake,
+  LayoutDashboard,
+  FileText,
+  Plus,
+  Sparkles,
+  Eye,
+  BarChart3,
+  LogOut,
+  Sun,
+  Moon,
+  Copy,
+  Check,
+  ExternalLink,
+  Trash2,
+  Sliders,
+} from 'lucide-react';
+
+type WorkspaceTab = 'dashboard' | 'quizzes' | 'builder' | 'frost_ai' | 'proctoring' | 'analytics';
+
+function getIncomingQuizCodeFromUrl(): string | null {
+  const params = new URLSearchParams(window.location.search);
+  const qParam = params.get('q') || params.get('take') || params.get('assessment');
+  if (qParam) return qParam;
+  const pathMatch = window.location.pathname.match(/^\/(?:q|take)\/([^/]+)/);
+  return pathMatch ? decodeURIComponent(pathMatch[1]) : null;
+}
+
+function buildStarterQuiz(ownerId: string, withSampleQuestions: boolean): QuizDocument {
+  const id = generateSafeId('quiz');
+  const shortCode = Math.random().toString(36).slice(2, 8);
+  const title = withSampleQuestions ? 'General Science & Logic Assessment' : 'Untitled Quiz';
+  const questions: QuizQuestion[] = withSampleQuestions
+    ? [
+        {
+          ...createDefaultQuestion('multiple_choice', 2),
+          promptHtml: '<p>What is the chemical formula of water (H<sub>2</sub>O) when frozen into ice?</p>',
+          correctionHtml: '<p>Ice is solid water, retaining the exact molecular formula H<sub>2</sub>O.</p>',
+          options: [
+            { id: generateSafeId('opt'), html: 'H<sub>2</sub>O', isCorrect: true, points: 2 },
+            { id: generateSafeId('opt'), html: 'H<sub>2</sub>O<sub>2</sub>', isCorrect: false, points: 0 },
+            { id: generateSafeId('opt'), html: 'CO<sub>2</sub>', isCorrect: false, points: 0 },
+            { id: generateSafeId('opt'), html: 'O<sub>3</sub>', isCorrect: false, points: 0 },
+          ],
+        },
+        {
+          ...createDefaultQuestion('multiple_select', 2),
+          promptHtml: '<p>Select <b>all</b> prime numbers from the list below (partial credit enabled per option).</p>',
+          correctionHtml: '<p>2 and 7 are prime numbers; 4 and 9 are composite.</p>',
+          options: [
+            { id: generateSafeId('opt'), html: '2', isCorrect: true, points: 1 },
+            { id: generateSafeId('opt'), html: '7', isCorrect: true, points: 1 },
+            { id: generateSafeId('opt'), html: '4', isCorrect: false, points: 0 },
+            { id: generateSafeId('opt'), html: '9', isCorrect: false, points: 0 },
+          ],
+        },
+        {
+          ...createDefaultQuestion('math_equation', 2.5),
+          promptHtml: '<p>Solve for positive x: x<sup>2</sup> = 25</p>',
+          correctionHtml: '<p>Taking the positive square root of 25 yields x = 5.</p>',
+          acceptedAnswers: ['5', 'x=5'],
+        },
+      ]
+    : [createDefaultQuestion('multiple_choice', 2)];
+
+  const totalPoints = Number(questions.reduce((s, q) => s + q.points, 0).toFixed(2));
+  return {
+    id,
+    ownerId,
+    title,
+    description: withSampleQuestions
+      ? 'Starter proctored assessment demonstrating rich text formulas, partial grading, and decimal scoring.'
+      : '',
+    shortCode,
+    longSlug: `${slugifyTitle(title)}-${shortCode}`,
+    status: 'published',
+    questions,
+    config: { ...DEFAULT_QUIZ_CONFIG },
+    totalPoints,
+    submissionCount: 0,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+function FrostQuizApp() {
+  // Public quiz link runner state (works without requiring login!)
+  const [publicLinkCode, setPublicLinkCode] = useState<string | null>(() =>
+    getIncomingQuizCodeFromUrl()
+  );
+  const [publicQuiz, setPublicQuiz] = useState<QuizDocument | null>(null);
+  const [publicLoading, setPublicLoading] = useState<boolean>(Boolean(publicLinkCode));
+  const [publicError, setPublicError] = useState<string | null>(null);
+
+  // Auth & Theme
+  const [user, setUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [darkMode, setDarkMode] = useState<boolean>(() => {
+    return localStorage.getItem('fq_theme') === 'dark';
+  });
+
+  // Workspace Data
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>('dashboard');
+  const [quizzes, setQuizzes] = useState<QuizDocument[]>([]);
+  const [editingQuiz, setEditingQuiz] = useState<QuizDocument | null>(null);
+  const [previewExamQuiz, setPreviewExamQuiz] = useState<QuizDocument | null>(null);
+  const [submissions, setSubmissions] = useState<SubmissionDocument[]>([]);
+  const [analyticsQuizId, setAnalyticsQuizId] = useState<string>('all');
+  const [frostThreads, setFrostThreads] = useState<FrostChatThread[]>([]);
+  const [activeFrostThreadId, setActiveFrostThreadId] = useState<string | null>(null);
+  const [liveSessions, setLiveSessions] = useState<LiveProctorSession[]>([]);
+
+  // UI feedback
+  const [savingQuiz, setSavingQuiz] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+  const [copiedQuizId, setCopiedQuizId] = useState<string | null>(null);
+
+  const creatorWsRef = useRef<WebSocket | null>(null);
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast(null), 3500);
+  }, []);
+
+  // Apply dark mode class on <html>
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', darkMode);
+    localStorage.setItem('fq_theme', darkMode ? 'dark' : 'light');
+  }, [darkMode]);
+
+  // Listen for Firebase Auth state
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, async (u) => {
+      setUser(u);
+      setAuthReady(true);
+      if (u) {
+        // Ensure private user profile doc exists in Firestore
+        const profileRef = doc(db, 'users', u.uid);
+        try {
+          const snap = await getDoc(profileRef);
+          if (!snap.exists()) {
+            const safeDisplayName = (u.displayName || u.email?.split('@')[0] || 'Creator').trim().slice(0, 120) || 'Creator';
+            const safeEmail = (u.email || 'user@example.com').trim().slice(0, 200) || 'user@example.com';
+            const safePhotoUrl = (u.photoURL || '').slice(0, 500);
+            await setDoc(profileRef, {
+              uid: u.uid,
+              displayName: safeDisplayName,
+              email: safeEmail,
+              photoURL: safePhotoUrl,
+              preferredModel: 'glace-1.0',
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        } catch (err) {
+          console.warn('Profile sync notice:', err);
+        }
+      }
+    });
+    return unsub;
+  }, []);
+
+  // Resolve direct public quiz link (/?q=... or /?take=...)
+  useEffect(() => {
+    if (!publicLinkCode) return;
+    let cancelled = false;
+    setPublicLoading(true);
+    setPublicError(null);
+
+    (async () => {
+      try {
+        // 1. Try server link registry (resolves shortCode, longSlug, or quizId)
+        const res = await fetch(`/api/public/quiz/${encodeURIComponent(publicLinkCode)}`);
+        if (res.ok) {
+          const data = await res.json();
+          if (!cancelled && data?.quiz) {
+            setPublicQuiz(data.quiz);
+            setPublicLoading(false);
+            return;
+          }
+        }
+        // 2. Fallback: direct Firestore get by quizId (published quiz)
+        const snap = await getDoc(doc(db, 'quizzes', publicLinkCode));
+        if (!cancelled && snap.exists()) {
+          setPublicQuiz({ ...(snap.data() as QuizDocument), id: snap.id });
+          setPublicLoading(false);
+          return;
+        }
+        if (!cancelled) {
+          setPublicError('This quiz link could not be found or has been unpublished by its creator.');
+        }
+      } catch {
+        if (!cancelled) {
+          setPublicError('Unable to load this quiz link. Please ask the creator to verify it is published.');
+        }
+      } finally {
+        if (!cancelled) setPublicLoading(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [publicLinkCode]);
+
+  // Helper to persist a submission to Firestore (used by signed-in examinees & creator auto-sync)
+  const persistSubmissionToFirestore = useCallback(
+    async (sub: SubmissionDocument) => {
+      if (!auth.currentUser) return;
+      const path = `quizzes/${sub.quizId}/submissions`;
+      try {
+        const ref = doc(db, path, sub.id);
+        await setDoc(ref, {
+          id: sub.id,
+          quizId: sub.quizId,
+          quizOwnerId: sub.quizOwnerId,
+          candidateName: (sub.candidateName || 'Candidate').trim().slice(0, 160) || 'Candidate',
+          candidateEmail: (sub.candidateEmail || 'candidate@frostquiz.local').trim().slice(0, 200) || 'candidate@frostquiz.local',
+          ...(sub.submittedByUid ? { submittedByUid: sub.submittedByUid } : {}),
+          answers: sub.answers || {},
+          grades: sub.grades || {},
+          score: Number(sub.score) || 0,
+          maxScore: Number(sub.maxScore) || 0,
+          percentage: Math.min(100, Math.max(0, Number(sub.percentage) || 0)),
+          passed: Boolean(sub.passed),
+          gradingStatus: sub.gradingStatus || 'auto_graded',
+          proctorWarningsCount: Math.max(0, Math.floor(Number(sub.proctorWarningsCount) || 0)),
+          proctorWarnings: (sub.proctorWarnings || []).slice(0, 150),
+          visitedSites: (sub.visitedSites || []).slice(0, 100),
+          audioTranscripts: (sub.audioTranscripts || []).slice(0, 150),
+          evidenceUrls: (sub.evidenceUrls || []).slice(0, 40),
+          timeSpentSeconds: Math.max(0, Math.floor(Number(sub.timeSpentSeconds) || 0)),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        console.warn('Submission Firestore sync note:', err);
+      }
+    },
+    []
+  );
+
+  // Load creator quizzes, submissions, and Frost AI chat history from Firestore
+  const loadCreatorWorkspace = useCallback(async (uid: string) => {
+    try {
+      const qQuery = query(collection(db, 'quizzes'), where('ownerId', '==', uid), limit(60));
+      const qSnap = await getDocs(qQuery);
+      const loadedQuizzes: QuizDocument[] = qSnap.docs.map((d) => {
+        const data = d.data() as QuizDocument;
+        return {
+          ...data,
+          id: d.id,
+          config: { ...DEFAULT_QUIZ_CONFIG, ...(data.config || {}) },
+        };
+      });
+      setQuizzes(loadedQuizzes);
+
+      // Register all published quizzes in server short/long link registry
+      loadedQuizzes.forEach((qz) => {
+        if (qz.status === 'published') {
+          fetch('/api/links/register', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ quiz: qz }),
+          }).catch(() => {});
+        }
+      });
+
+      // Pull submissions for each quiz
+      const allSubs: SubmissionDocument[] = [];
+      for (const qz of loadedQuizzes) {
+        try {
+          const sQuery = query(
+            collection(db, `quizzes/${qz.id}/submissions`),
+            where('quizOwnerId', '==', uid),
+            limit(100)
+          );
+          const sSnap = await getDocs(sQuery);
+          sSnap.docs.forEach((sd) => {
+            allSubs.push({ ...(sd.data() as SubmissionDocument), id: sd.id });
+          });
+        } catch (subErr) {
+          console.warn('Sub load warning:', subErr);
+        }
+      }
+
+      // Sync any pending relayed submissions submitted while creator was away
+      try {
+        const pendRes = await fetch(`/api/submissions/pending/${encodeURIComponent(uid)}`);
+        if (pendRes.ok) {
+          const pendData = await pendRes.json();
+          const pending: SubmissionDocument[] = pendData?.submissions || [];
+          const ackIds: string[] = [];
+          for (const pSub of pending) {
+            if (!allSubs.some((x) => x.id === pSub.id)) {
+              allSubs.unshift(pSub);
+              await persistSubmissionToFirestore(pSub);
+            }
+            ackIds.push(pSub.id);
+          }
+          if (ackIds.length > 0) {
+            fetch('/api/submissions/ack', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ ownerId: uid, submissionIds: ackIds }),
+            }).catch(() => {});
+          }
+        }
+      } catch {}
+
+      setSubmissions(allSubs);
+
+      // Load Frost AI chat history
+      try {
+        const chatQuery = query(
+          collection(db, `users/${uid}/frostChats`),
+          where('userId', '==', uid),
+          limit(40)
+        );
+        const cSnap = await getDocs(chatQuery);
+        const chats: FrostChatThread[] = cSnap.docs.map((cd) => ({
+          ...(cd.data() as FrostChatThread),
+          id: cd.id,
+        }));
+        setFrostThreads(chats);
+        if (chats.length > 0) setActiveFrostThreadId(chats[0].id);
+      } catch (chatErr) {
+        handleFirestoreError(chatErr, OperationType.LIST, `users/${uid}/frostChats`);
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.LIST, 'quizzes');
+    }
+  }, [persistSubmissionToFirestore]);
+
+  useEffect(() => {
+    if (!authReady || !user) return;
+    loadCreatorWorkspace(user.uid);
+  }, [authReady, user, loadCreatorWorkspace]);
+
+  // Creator Live Proctoring & Instant Submission WebSocket Subscription
+  useEffect(() => {
+    if (!authReady || !user) return;
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const ws = new WebSocket(`${proto}//${window.location.host}/ws/proctor`);
+    creatorWsRef.current = ws;
+
+    ws.onopen = () => {
+      ws.send(JSON.stringify({ type: 'creator:subscribe', ownerId: user.uid }));
+    };
+
+    ws.onmessage = (event) => {
+      try {
+        const msg = JSON.parse(event.data);
+        if (msg.type === 'proctor:sessions' && Array.isArray(msg.sessions)) {
+          setLiveSessions(msg.sessions);
+        } else if (msg.type === 'proctor:session_update' && msg.session) {
+          setLiveSessions((prev) => {
+            const exists = prev.some((s) => s.sessionId === msg.session.sessionId);
+            if (exists) {
+              return prev.map((s) =>
+                s.sessionId === msg.session.sessionId ? msg.session : s
+              );
+            }
+            return [msg.session, ...prev];
+          });
+        } else if (msg.type === 'proctor:session_removed' && msg.sessionId) {
+          setLiveSessions((prev) => prev.filter((s) => s.sessionId !== msg.sessionId));
+        } else if (msg.type === 'submission:new' && msg.submission) {
+          const incomingSub: SubmissionDocument = msg.submission;
+          setSubmissions((prev) =>
+            prev.some((s) => s.id === incomingSub.id) ? prev : [incomingSub, ...prev]
+          );
+          persistSubmissionToFirestore(incomingSub);
+          showToast(
+            `New submission received from ${incomingSub.candidateName} (${incomingSub.percentage}%)`
+          );
+        }
+      } catch {}
+    };
+
+    return () => {
+      ws.close();
+      creatorWsRef.current = null;
+    };
+  }, [authReady, user, persistSubmissionToFirestore, showToast]);
+
+  // Quiz CRUD Operations
+  const handleCreateNewQuiz = (withSample = false) => {
+    if (!user) return;
+    const fresh = buildStarterQuiz(user.uid, withSample);
+    setEditingQuiz(fresh);
+    setActiveTab('builder');
+  };
+
+  const handleSaveQuiz = async (quizToSave: QuizDocument) => {
+    if (!user) return;
+    setSavingQuiz(true);
+    const path = 'quizzes';
+    try {
+      const ref = doc(db, path, quizToSave.id);
+      const knownExisting = quizzes.some((q) => q.id === quizToSave.id);
+      let docExists = knownExisting;
+      if (!docExists) {
+        try {
+          const existingSnap = await getDoc(ref);
+          docExists = existingSnap.exists();
+        } catch {
+          docExists = false;
+        }
+      }
+      const totalPoints = Number(
+        quizToSave.questions.reduce((sum, q) => sum + (Number(q.points) || 0), 0).toFixed(2)
+      );
+      const cleanTitle = (quizToSave.title || 'Untitled Quiz').trim().slice(0, 240) || 'Untitled Quiz';
+      const cleanQuiz: QuizDocument = {
+        ...quizToSave,
+        ownerId: user.uid,
+        title: cleanTitle,
+        description: (quizToSave.description || '').slice(0, 4000),
+        shortCode: quizToSave.shortCode.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32) || 'quiz01',
+        longSlug:
+          (quizToSave.longSlug || slugifyTitle(cleanTitle)).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 160) ||
+          quizToSave.id,
+        totalPoints,
+      };
+
+      if (docExists) {
+        await updateDoc(ref, {
+          title: cleanQuiz.title,
+          description: cleanQuiz.description,
+          shortCode: cleanQuiz.shortCode,
+          longSlug: cleanQuiz.longSlug,
+          status: cleanQuiz.status,
+          questions: cleanQuiz.questions.slice(0, 200),
+          config: cleanQuiz.config,
+          totalPoints: cleanQuiz.totalPoints,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await setDoc(ref, {
+          id: cleanQuiz.id,
+          ownerId: user.uid,
+          title: cleanQuiz.title,
+          description: cleanQuiz.description,
+          shortCode: cleanQuiz.shortCode,
+          longSlug: cleanQuiz.longSlug,
+          status: cleanQuiz.status,
+          questions: cleanQuiz.questions.slice(0, 200),
+          config: cleanQuiz.config,
+          totalPoints: cleanQuiz.totalPoints,
+          submissionCount: 0,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      // Sync short & long share links to server
+      await fetch('/api/links/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ quiz: cleanQuiz }),
+      }).catch(() => {});
+
+      setQuizzes((prev) => {
+        const exists = prev.some((q) => q.id === cleanQuiz.id);
+        return exists
+          ? prev.map((q) => (q.id === cleanQuiz.id ? cleanQuiz : q))
+          : [cleanQuiz, ...prev];
+      });
+      setEditingQuiz(cleanQuiz);
+      showToast('Quiz saved and share link updated.');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `${path}/${quizToSave.id}`);
+    } finally {
+      setSavingQuiz(false);
+    }
+  };
+
+  const handleDeleteQuiz = async (quizId: string) => {
+    const path = `quizzes/${quizId}`;
+    try {
+      await deleteDoc(doc(db, 'quizzes', quizId));
+      await fetch(`/api/links/${encodeURIComponent(quizId)}`, { method: 'DELETE' }).catch(() => {});
+      setQuizzes((prev) => prev.filter((q) => q.id !== quizId));
+      setSubmissions((prev) => prev.filter((s) => s.quizId !== quizId));
+      if (editingQuiz?.id === quizId) setEditingQuiz(null);
+      if (analyticsQuizId === quizId) setAnalyticsQuizId('all');
+      showToast('Quiz deleted.');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, path);
+    }
+  };
+
+  // Submission Grading & Deletion
+  const handleUpdateSubmission = async (sub: SubmissionDocument) => {
+    const path = `quizzes/${sub.quizId}/submissions/${sub.id}`;
+    try {
+      await updateDoc(doc(db, `quizzes/${sub.quizId}/submissions`, sub.id), {
+        grades: sub.grades,
+        score: sub.score,
+        maxScore: sub.maxScore,
+        percentage: sub.percentage,
+        passed: sub.passed,
+        gradingStatus: sub.gradingStatus,
+        updatedAt: serverTimestamp(),
+      });
+      setSubmissions((prev) => prev.map((s) => (s.id === sub.id ? sub : s)));
+      showToast('Marks saved and updated in analytics.');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, path);
+    }
+  };
+
+  const handleDeleteSubmission = async (quizId: string, submissionId: string) => {
+    const path = `quizzes/${quizId}/submissions/${submissionId}`;
+    try {
+      await deleteDoc(doc(db, `quizzes/${quizId}/submissions`, submissionId));
+      setSubmissions((prev) => prev.filter((s) => s.id !== submissionId));
+      showToast('Submission deleted.');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, path);
+    }
+  };
+
+  // Frost AI Chat Persistence
+  const handleCreateFrostThread = async (modelId: FrostModelId): Promise<FrostChatThread> => {
+    if (!user) throw new Error('Sign in required');
+    const thread: FrostChatThread = {
+      id: generateSafeId('chat'),
+      userId: user.uid,
+      title: 'New Frost AI Conversation',
+      modelId,
+      messages: [],
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    try {
+      await setDoc(doc(db, `users/${user.uid}/frostChats`, thread.id), {
+        id: thread.id,
+        userId: user.uid,
+        title: thread.title,
+        modelId: thread.modelId,
+        messages: [],
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      setFrostThreads((prev) => [thread, ...prev]);
+      setActiveFrostThreadId(thread.id);
+      return thread;
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, `users/${user.uid}/frostChats/${thread.id}`);
+    }
+  };
+
+  const handleSaveFrostThread = async (thread: FrostChatThread) => {
+    if (!user) return;
+    // Strip oversized inline images from Firestore history messages to stay well under 1MB limit
+    const compactMessages = thread.messages.slice(-40).map((m) => ({
+      id: m.id,
+      role: m.role,
+      text: m.text.slice(0, 12000),
+      modelId: m.modelId,
+      timestamp: m.timestamp,
+      ...(m.generatedImage && m.generatedImage.length < 180_000
+        ? { generatedImage: m.generatedImage }
+        : {}),
+    }));
+    try {
+      await updateDoc(doc(db, `users/${user.uid}/frostChats`, thread.id), {
+        title: thread.title.slice(0, 200),
+        modelId: thread.modelId,
+        messages: compactMessages,
+        updatedAt: serverTimestamp(),
+      });
+      setFrostThreads((prev) => prev.map((t) => (t.id === thread.id ? thread : t)));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `users/${user.uid}/frostChats/${thread.id}`);
+    }
+  };
+
+  const handleDeleteFrostThread = async (chatId: string) => {
+    if (!user) return;
+    try {
+      await deleteDoc(doc(db, `users/${user.uid}/frostChats`, chatId));
+      setFrostThreads((prev) => prev.filter((t) => t.id !== chatId));
+      if (activeFrostThreadId === chatId) setActiveFrostThreadId(null);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `users/${user.uid}/frostChats/${chatId}`);
+    }
+  };
+
+  const handleImportFrostQuestions = (
+    title: string,
+    description: string,
+    questions: QuizQuestion[],
+    createNew: boolean
+  ) => {
+    if (!user) return;
+    if (createNew || !editingQuiz) {
+      const base = buildStarterQuiz(user.uid, false);
+      const totalPoints = Number(questions.reduce((s, q) => s + (Number(q.points) || 0), 0).toFixed(2));
+      setEditingQuiz({
+        ...base,
+        title,
+        description,
+        longSlug: `${slugifyTitle(title)}-${base.shortCode}`,
+        questions,
+        totalPoints,
+      });
+    } else {
+      const merged = [...editingQuiz.questions, ...questions];
+      const totalPoints = Number(merged.reduce((s, q) => s + (Number(q.points) || 0), 0).toFixed(2));
+      setEditingQuiz({
+        ...editingQuiz,
+        questions: merged,
+        totalPoints,
+      });
+    }
+    setActiveTab('builder');
+    showToast(`Imported ${questions.length} Frost AI questions into Quiz Builder.`);
+  };
+
+  const handleProctorAction = (
+    sessionId: string,
+    action: 'warn' | 'terminate',
+    message?: string
+  ) => {
+    if (creatorWsRef.current && creatorWsRef.current.readyState === WebSocket.OPEN) {
+      creatorWsRef.current.send(
+        JSON.stringify({ type: 'creator:action', sessionId, action, message })
+      );
+      showToast(action === 'warn' ? 'Live warning sent to candidate.' : 'Termination command sent.');
+    }
+  };
+
+  const copyQuizQuickLink = async (qz: QuizDocument) => {
+    const url =
+      qz.config.linkFormatMode === 'long_descriptive'
+        ? `${window.location.origin}/?take=${encodeURIComponent(qz.longSlug)}&assessment=${encodeURIComponent(qz.id)}`
+        : `${window.location.origin}/?q=${encodeURIComponent(qz.shortCode)}`;
+    await navigator.clipboard.writeText(url).catch(() => {});
+    setCopiedQuizId(qz.id);
+    setTimeout(() => setCopiedQuizId(null), 2000);
+  };
+
+  // =========================================================================
+  // ROUTE 1: DIRECT PUBLIC QUIZ LINK VIEW (NO LOGIN REQUIRED FOR CANDIDATES)
+  // =========================================================================
+  if (publicLinkCode) {
+    if (publicLoading) {
+      return (
+        <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950 text-sm text-slate-500">
+          Loading assessment...
+        </div>
+      );
+    }
+    if (publicError || !publicQuiz) {
+      return (
+        <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950 p-6">
+          <div className="max-w-md w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-8 text-center space-y-4">
+            <h2 className="text-lg font-semibold text-slate-900 dark:text-white">
+              Assessment Unavailable
+            </h2>
+            <p className="text-sm text-slate-500">{publicError}</p>
+            <button
+              type="button"
+              onClick={() => {
+                window.history.replaceState({}, '', '/');
+                setPublicLinkCode(null);
+                setPublicQuiz(null);
+              }}
+              className="px-4 py-2 text-xs font-medium text-white bg-sky-600 rounded-lg"
+            >
+              Go to FrostQuiz Home
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return (
+      <ExamRunnerView
+        quiz={publicQuiz}
+        currentUid={user?.uid}
+        onSubmitted={async (sub) => {
+          if (auth.currentUser) {
+            await persistSubmissionToFirestore(sub);
+          }
+        }}
+      />
+    );
+  }
+
+  // =========================================================================
+  // ROUTE 2: CREATOR TESTING / PREVIEWING AN EXAM DIRECTLY
+  // =========================================================================
+  if (previewExamQuiz) {
+    return (
+      <ExamRunnerView
+        quiz={previewExamQuiz}
+        currentUid={user?.uid}
+        onExit={() => setPreviewExamQuiz(null)}
+        onSubmitted={async (sub) => {
+          await persistSubmissionToFirestore(sub);
+          setSubmissions((prev) => (prev.some((s) => s.id === sub.id) ? prev : [sub, ...prev]));
+        }}
+      />
+    );
+  }
+
+  // =========================================================================
+  // ROUTE 3: AUTHENTICATION GATE
+  // =========================================================================
+  if (!authReady) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950 text-sm text-slate-500">
+        Initializing FrostQuiz...
+      </div>
+    );
+  }
+
+  if (!user) {
+    return <AuthView />;
+  }
+
+  // =========================================================================
+  // ROUTE 4: MAIN CREATOR WORKSPACE SHELL
+  // =========================================================================
+  const navItems: { id: WorkspaceTab; label: string; icon: React.ReactNode; badge?: number }[] = [
+    { id: 'dashboard', label: 'Dashboard', icon: <LayoutDashboard className="w-4 h-4" /> },
+    { id: 'quizzes', label: 'My Quizzes', icon: <FileText className="w-4 h-4" />, badge: quizzes.length },
+    { id: 'builder', label: 'Quiz Builder', icon: <Sliders className="w-4 h-4" /> },
+    { id: 'frost_ai', label: 'Frost AI', icon: <Sparkles className="w-4 h-4" /> },
+    {
+      id: 'proctoring',
+      label: 'Live Proctoring',
+      icon: <Eye className="w-4 h-4" />,
+      badge: liveSessions.length,
+    },
+    { id: 'analytics', label: 'Analytics', icon: <BarChart3 className="w-4 h-4" /> },
+  ];
+
+  const avgScoreAll =
+    submissions.length > 0
+      ? Math.round(
+          (submissions.reduce((sum, s) => sum + (Number(s.percentage) || 0), 0) /
+            submissions.length) *
+            10
+        ) / 10
+      : 0;
+
+  return (
+    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex">
+      {/* Left Workspace Sidebar */}
+      <aside className="w-64 shrink-0 hidden lg:flex flex-col bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 sticky top-0 h-screen">
+        <div className="h-16 px-5 flex items-center gap-2.5 border-b border-slate-200 dark:border-slate-800">
+          <div className="w-8 h-8 rounded-lg bg-sky-600 text-white flex items-center justify-center shrink-0">
+            <Snowflake className="w-4 h-4" />
+          </div>
+          <span className="text-base font-semibold tracking-tight text-slate-900 dark:text-white whitespace-nowrap">
+            FrostQuiz
+          </span>
+        </div>
+
+        <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
+          {navItems.map((item) => {
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  if (item.id === 'builder' && !editingQuiz) {
+                    handleCreateNewQuiz(false);
+                  } else {
+                    setActiveTab(item.id);
+                  }
+                }}
+                className={`w-full flex items-center justify-between px-3.5 py-2.5 text-sm font-medium rounded-lg transition-colors whitespace-nowrap ${
+                  active
+                    ? 'bg-sky-600 text-white'
+                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70'
+                }`}
+              >
+                <span className="flex items-center gap-2.5">
+                  {item.icon}
+                  <span>{item.label}</span>
+                </span>
+                {typeof item.badge === 'number' && item.badge > 0 && (
+                  <span
+                    className={`text-xs font-mono tabular-nums ${
+                      active ? 'text-sky-100' : 'text-slate-400'
+                    }`}
+                  >
+                    {item.badge}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="p-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
+          <div className="min-w-0">
+            <div className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+              {user.displayName || 'Creator Account'}
+            </div>
+            <div className="text-[11px] text-slate-500 truncate">{user.email}</div>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setDarkMode((d) => !d)}
+              className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800"
+            >
+              {darkMode ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+              {darkMode ? 'Light' : 'Dark'}
+            </button>
+            <button
+              type="button"
+              onClick={() => signOut(auth)}
+              className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              Sign Out
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      {/* Main Content Area */}
+      <div className="flex-1 min-w-0 flex flex-col">
+        {/* Top Bar Contract */}
+        <header className="h-16 px-6 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-6 sticky top-0 z-20">
+          <div className="flex items-center gap-4 min-w-0">
+            <span className="lg:hidden font-semibold text-base text-slate-900 dark:text-white whitespace-nowrap">
+              FrostQuiz
+            </span>
+            <div className="hidden sm:flex items-center gap-2 text-sm text-slate-500 dark:text-slate-400">
+              <span>Workspace</span>
+              <span aria-hidden="true">/</span>
+              <span className="font-medium text-slate-900 dark:text-white capitalize">
+                {activeTab.replace('_', ' ')}
+              </span>
+            </div>
+          </div>
+
+          {/* Mobile Quick Nav */}
+          <div className="flex lg:hidden items-center gap-1 overflow-x-auto">
+            {navItems.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  if (item.id === 'builder' && !editingQuiz) handleCreateNewQuiz(false);
+                  else setActiveTab(item.id);
+                }}
+                className={`px-2.5 py-1.5 text-xs font-medium rounded-md whitespace-nowrap ${
+                  activeTab === item.id
+                    ? 'bg-sky-600 text-white'
+                    : 'text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => handleCreateNewQuiz(false)}
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-sky-600 hover:bg-sky-700 rounded-lg transition-colors whitespace-nowrap shrink-0"
+          >
+            <Plus className="w-4 h-4" />
+            Create New Quiz
+          </button>
+        </header>
+
+        {/* Floating Toast */}
+        {toast && (
+          <div className="fixed bottom-5 right-5 z-50 px-4 py-2.5 text-xs font-medium text-white bg-slate-900 dark:bg-sky-600 rounded-lg shadow-lg">
+            {toast}
+          </div>
+        )}
+
+        {/* Viewport Container */}
+        <main className="flex-1 p-6 lg:p-8 max-w-7xl w-full mx-auto">
+          {/* TAB: DASHBOARD */}
+          {activeTab === 'dashboard' && (
+            <div className="space-y-8">
+              <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+                <div>
+                  <h1 className="text-2xl font-semibold tracking-tight text-slate-900 dark:text-white">
+                    Welcome back, {user.displayName || user.email?.split('@')[0]}
+                  </h1>
+                  <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
+                    Build proctored assessments across 40 question types, configure 120 controls, or generate exams with Frost AI.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => handleCreateNewQuiz(true)}
+                    className="px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                  >
+                    Create Sample Assessment
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('frost_ai')}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-sky-700 dark:text-sky-300 bg-sky-50 dark:bg-sky-950/50 border border-sky-200 dark:border-sky-800 rounded-lg hover:bg-sky-100 whitespace-nowrap"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    Open Frost AI
+                  </button>
+                </div>
+              </div>
+
+              {/* 4-Column KPI Strip */}
+              <div className="grid grid-cols-2 lg:grid-cols-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl divide-y lg:divide-y-0 lg:divide-x divide-slate-200 dark:divide-slate-800">
+                <div className="p-5">
+                  <div className="text-xs text-slate-500">Total Quizzes</div>
+                  <div className="text-2xl font-mono font-semibold tabular-nums mt-1">
+                    {quizzes.length}
+                  </div>
+                </div>
+                <div className="p-5">
+                  <div className="text-xs text-slate-500">Total Submissions</div>
+                  <div className="text-2xl font-mono font-semibold tabular-nums mt-1">
+                    {submissions.length}
+                  </div>
+                </div>
+                <div className="p-5">
+                  <div className="text-xs text-slate-500">Average Score</div>
+                  <div className="text-2xl font-mono font-semibold tabular-nums mt-1">
+                    {avgScoreAll}%
+                  </div>
+                </div>
+                <div className="p-5">
+                  <div className="text-xs text-slate-500">Live Proctored Examinees</div>
+                  <div className="text-2xl font-mono font-semibold tabular-nums text-sky-600 mt-1">
+                    {liveSessions.length}
+                  </div>
+                </div>
+              </div>
+
+              {/* Recent Quizzes Table */}
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+                <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+                  <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                    Your Assessments
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('quizzes')}
+                    className="text-xs font-medium text-sky-600 hover:underline"
+                  >
+                    View all
+                  </button>
+                </div>
+                {quizzes.length === 0 ? (
+                  <div className="p-10 text-center space-y-3">
+                    <p className="text-sm text-slate-500">
+                      You have not created any quizzes yet.
+                    </p>
+                    <div className="flex items-center justify-center gap-3">
+                      <button
+                        type="button"
+                        onClick={() => handleCreateNewQuiz(true)}
+                        className="px-4 py-2 text-xs font-semibold text-white bg-sky-600 hover:bg-sky-700 rounded-lg"
+                      >
+                        Create Sample Quiz
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('frost_ai')}
+                        className="px-4 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg"
+                      >
+                        Generate with Frost AI
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {quizzes.slice(0, 6).map((qz) => {
+                      const subCount = submissions.filter((s) => s.quizId === qz.id).length;
+                      return (
+                        <div
+                          key={qz.id}
+                          className="px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:bg-slate-50/70 dark:hover:bg-slate-800/30 transition-colors"
+                        >
+                          <div className="min-w-0 space-y-1">
+                            <div className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                              {qz.title}
+                            </div>
+                            <div className="text-xs text-slate-500 flex flex-wrap items-center gap-2">
+                              <span className="font-mono tabular-nums">{qz.questions.length} questions</span>
+                              <span aria-hidden="true">&middot;</span>
+                              <span className="font-mono tabular-nums">{subCount} submissions</span>
+                              <span aria-hidden="true">&middot;</span>
+                              <span>{qz.config.proctoringEnabled ? 'Proctored' : 'Standard'}</span>
+                              <span aria-hidden="true">&middot;</span>
+                              <span className="capitalize">{qz.status}</span>
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => copyQuizQuickLink(qz)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-md hover:bg-slate-50 dark:hover:bg-slate-800"
+                            >
+                              {copiedQuizId === qz.id ? (
+                                <Check className="w-3.5 h-3.5 text-emerald-600" />
+                              ) : (
+                                <Copy className="w-3.5 h-3.5" />
+                              )}
+                              {copiedQuizId === qz.id ? 'Copied' : 'Copy Link'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setPreviewExamQuiz(qz)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-md hover:bg-slate-50 dark:hover:bg-slate-800"
+                            >
+                              <ExternalLink className="w-3.5 h-3.5" />
+                              Open Exam
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingQuiz(qz);
+                                setActiveTab('builder');
+                              }}
+                              className="px-2.5 py-1.5 text-xs font-medium text-sky-700 dark:text-sky-300 bg-sky-50 dark:bg-sky-950/50 rounded-md hover:bg-sky-100"
+                            >
+                              Edit &amp; Config
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setAnalyticsQuizId(qz.id);
+                                setActiveTab('analytics');
+                              }}
+                              className="px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-md hover:bg-slate-50 dark:hover:bg-slate-800"
+                            >
+                              Analytics
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* TAB: MY QUIZZES */}
+          {activeTab === 'quizzes' && (
+            <div className="space-y-6">
+              <div className="flex items-center justify-between pb-4 border-b border-slate-200 dark:border-slate-800">
+                <div>
+                  <h2 className="text-xl font-semibold text-slate-900 dark:text-white">
+                    My Quizzes ({quizzes.length})
+                  </h2>
+                  <p className="text-sm text-slate-500">
+                    Manage, configure, copy shortened/lengthened links, or inspect analytics per quiz.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleCreateNewQuiz(false)}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-sky-600 hover:bg-sky-700 rounded-lg"
+                >
+                  <Plus className="w-4 h-4" />
+                  New Quiz
+                </button>
+              </div>
+
+              {quizzes.length === 0 ? (
+                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-12 text-center space-y-3">
+                  <p className="text-sm text-slate-500">No quizzes created yet.</p>
+                  <button
+                    type="button"
+                    onClick={() => handleCreateNewQuiz(true)}
+                    className="px-4 py-2 text-xs font-semibold text-white bg-sky-600 rounded-lg"
+                  >
+                    Create Starter Quiz
+                  </button>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                  {quizzes.map((qz) => {
+                    const subCount = submissions.filter((s) => s.quizId === qz.id).length;
+                    return (
+                      <div
+                        key={qz.id}
+                        className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col justify-between gap-4"
+                      >
+                        <div className="space-y-1.5">
+                          <div className="flex items-start justify-between gap-2">
+                            <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+                              {qz.title}
+                            </h3>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteQuiz(qz.id)}
+                              className="p-1 text-slate-400 hover:text-red-600"
+                              title="Delete quiz"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
+                          {qz.description && (
+                            <p className="text-xs text-slate-500 line-clamp-2">{qz.description}</p>
+                          )}
+                          <div className="text-xs text-slate-500 pt-1 flex flex-wrap items-center gap-2">
+                            <span className="font-mono tabular-nums">{qz.questions.length} Qs</span>
+                            <span aria-hidden="true">&middot;</span>
+                            <span className="font-mono tabular-nums">{qz.totalPoints} pts</span>
+                            <span aria-hidden="true">&middot;</span>
+                            <span className="font-mono tabular-nums">{subCount} results</span>
+                            <span aria-hidden="true">&middot;</span>
+                            <span>{qz.config.proctoringEnabled ? 'Proctored' : 'Standard'}</span>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingQuiz(qz);
+                              setActiveTab('builder');
+                            }}
+                            className="px-3 py-1.5 text-xs font-medium text-white bg-sky-600 hover:bg-sky-700 rounded-md"
+                          >
+                            Edit &amp; Configure
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setPreviewExamQuiz(qz)}
+                            className="px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-md hover:bg-slate-50 dark:hover:bg-slate-800"
+                          >
+                            Launch Link
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => copyQuizQuickLink(qz)}
+                            className="px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-md hover:bg-slate-50 dark:hover:bg-slate-800"
+                          >
+                            {copiedQuizId === qz.id ? 'Copied' : 'Copy Link'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAnalyticsQuizId(qz.id);
+                              setActiveTab('analytics');
+                            }}
+                            className="px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-md hover:bg-slate-50 dark:hover:bg-slate-800"
+                          >
+                            Analytics
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* TAB: QUIZ BUILDER (40 QUESTION TYPES + 120 CONFIGS) */}
+          {activeTab === 'builder' && editingQuiz && (
+            <QuizBuilderView
+              quiz={editingQuiz}
+              onChange={setEditingQuiz}
+              onSave={handleSaveQuiz}
+              onOpenExamPreview={async (qz) => {
+                await handleSaveQuiz(qz);
+                setPreviewExamQuiz(qz);
+              }}
+              onJumpToFrostAI={() => setActiveTab('frost_ai')}
+              saving={savingQuiz}
+            />
+          )}
+
+          {/* TAB: FROST AI STUDIO */}
+          {activeTab === 'frost_ai' && (
+            <FrostAIView
+              userId={user.uid}
+              threads={frostThreads}
+              activeThreadId={activeFrostThreadId}
+              onSelectThread={setActiveFrostThreadId}
+              onCreateThread={handleCreateFrostThread}
+              onSaveThread={handleSaveFrostThread}
+              onDeleteThread={handleDeleteFrostThread}
+              onImportQuestionsToQuiz={handleImportFrostQuestions}
+              hasActiveQuiz={Boolean(editingQuiz)}
+            />
+          )}
+
+          {/* TAB: LIVE PROCTORING MONITOR */}
+          {activeTab === 'proctoring' && (
+            <LiveProctoringView
+              sessions={liveSessions}
+              onSendAction={handleProctorAction}
+            />
+          )}
+
+          {/* TAB: FULL ANALYTICS & GRADING DASHBOARD */}
+          {activeTab === 'analytics' && (
+            <AnalyticsView
+              quizzes={quizzes}
+              submissions={submissions}
+              selectedQuizId={analyticsQuizId}
+              onSelectQuizId={setAnalyticsQuizId}
+              onConfigureQuiz={(qz) => {
+                setEditingQuiz(qz);
+                setActiveTab('builder');
+              }}
+              onDeleteQuiz={handleDeleteQuiz}
+              onUpdateSubmission={handleUpdateSubmission}
+              onDeleteSubmission={handleDeleteSubmission}
+            />
+          )}
+        </main>
+      </div>
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <FrostQuizApp />
+    </ErrorBoundary>
+  );
+}

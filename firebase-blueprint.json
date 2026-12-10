@@ -1,0 +1,102 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user profile and Frost AI preferences.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "photoURL": { "type": "string", "maxLength": 500 },
+        "preferredModel": { "type": "string", "enum": ["glace-1.0", "sub-zero-0.5", "frost-1.5"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "email", "createdAt", "updatedAt"]
+    },
+    "Quiz": {
+      "title": "Quiz",
+      "description": "A quiz containing rich-text questions across 40 question types and 120 configuration settings.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 240 },
+        "description": { "type": "string", "maxLength": 4000 },
+        "shortCode": { "type": "string", "maxLength": 32, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "longSlug": { "type": "string", "maxLength": 160, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "status": { "type": "string", "enum": ["draft", "published", "archived"] },
+        "questions": { "type": "array", "description": "Up to 200 question objects." },
+        "config": { "type": "object", "description": "120 typed configuration settings." },
+        "totalPoints": { "type": "number" },
+        "submissionCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "title", "shortCode", "longSlug", "status", "questions", "config", "totalPoints", "submissionCount", "createdAt", "updatedAt"]
+    },
+    "Submission": {
+      "title": "Submission",
+      "description": "Candidate quiz attempt with answers, grades, and proctoring logs.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "quizId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "quizOwnerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "candidateName": { "type": "string", "maxLength": 160 },
+        "candidateEmail": { "type": "string", "format": "email", "maxLength": 200 },
+        "submittedByUid": { "type": "string", "maxLength": 128 },
+        "answers": { "type": "object" },
+        "grades": { "type": "object" },
+        "score": { "type": "number" },
+        "maxScore": { "type": "number" },
+        "percentage": { "type": "number" },
+        "passed": { "type": "boolean" },
+        "gradingStatus": { "type": "string", "enum": ["auto_graded", "pending_manual", "graded"] },
+        "proctorWarningsCount": { "type": "integer" },
+        "proctorWarnings": { "type": "array" },
+        "visitedSites": { "type": "array" },
+        "audioTranscripts": { "type": "array" },
+        "evidenceUrls": { "type": "array" },
+        "timeSpentSeconds": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "quizId", "quizOwnerId", "candidateName", "candidateEmail", "answers", "grades", "score", "maxScore", "percentage", "passed", "gradingStatus", "proctorWarningsCount", "timeSpentSeconds", "createdAt", "updatedAt"]
+    },
+    "FrostChat": {
+      "title": "FrostChat",
+      "description": "Frost AI chat conversation history thread.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 200 },
+        "modelId": { "type": "string", "enum": ["glace-1.0", "sub-zero-0.5", "frost-1.5"] },
+        "messages": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "title", "modelId", "messages", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile documents isolated per authenticated UID."
+    },
+    "/quizzes/{quizId}": {
+      "schema": { "$ref": "#/entities/Quiz" },
+      "description": "Creator-owned quizzes containing questions and 120 config settings."
+    },
+    "/quizzes/{quizId}/submissions/{submissionId}": {
+      "schema": { "$ref": "#/entities/Submission" },
+      "description": "Candidate submissions and proctoring telemetry under a parent quiz."
+    },
+    "/users/{userId}/frostChats/{chatId}": {
+      "schema": { "$ref": "#/entities/FrostChat" },
+      "description": "User's private Frost AI chat and quiz-generation history."
+    }
+  }
+}
