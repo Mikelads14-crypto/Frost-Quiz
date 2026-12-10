@@ -883,7 +883,7 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
               value={candidateName}
               onChange={(e) => setCandidateName(e.target.value)}
               placeholder="Enter your full name"
-              className="w-full px-3.5 py-2.5 text-sm bg-white text-slate-900 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-600/30"
+              className="w-full px-3.5 py-2.5 text-sm bg-white/85 dark:bg-slate-900/75 text-slate-900 dark:text-slate-100 border border-slate-300/80 dark:border-slate-700/70 rounded-xl focus:outline-none focus:ring-2 focus:ring-sky-500/30"
             />
           </div>
         )}
@@ -900,7 +900,7 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
               value={candidateEmail}
               onChange={(e) => setCandidateEmail(e.target.value)}
               placeholder="you@example.com"
-              className="w-full px-3.5 py-2.5 text-sm bg-white text-slate-900 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-600/30"
+              className="w-full px-3.5 py-2.5 text-sm bg-white/85 dark:bg-slate-900/75 text-slate-900 dark:text-slate-100 border border-slate-300/80 dark:border-slate-700/70 rounded-xl focus:outline-none focus:ring-2 focus:ring-sky-500/30"
             />
           </div>
         )}
@@ -917,13 +917,13 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
               value={passcodeInput}
               onChange={(e) => setPasscodeInput(e.target.value)}
               placeholder="Enter passcode provided by creator"
-              className="w-full px-3.5 py-2.5 text-sm bg-white text-slate-900 border border-slate-300 rounded-lg"
+              className="w-full px-3.5 py-2.5 text-sm bg-white/85 dark:bg-slate-900/75 text-slate-900 dark:text-slate-100 border border-slate-300/80 dark:border-slate-700/70 rounded-xl focus:outline-none focus:ring-2 focus:ring-sky-500/30"
             />
           </div>
         )}
 
         {startError && (
-          <div className="p-3 text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg">
+          <div className="p-3 text-xs text-red-700 bg-red-50/90 border border-red-200 rounded-xl">
             {startError}
           </div>
         )}
@@ -931,7 +931,7 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
         <button
           type="submit"
           style={{ backgroundColor: config.primaryAccentColor }}
-          className="w-full py-3 px-5 text-sm font-semibold text-white rounded-lg hover:opacity-95 transition-opacity"
+          className="w-full py-3 px-5 text-sm font-semibold text-white rounded-xl hover:opacity-95 transition-opacity shadow-sm"
         >
           {config.customStartButtonLabel || 'Start'}
         </button>
@@ -979,6 +979,8 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
       <div
         style={{
           backgroundColor: config.canvasBackgroundColor,
+          backgroundImage:
+            'radial-gradient(at 14% 10%, rgba(125, 211, 252, 0.22) 0px, transparent 50%), radial-gradient(at 86% 88%, rgba(56, 189, 248, 0.14) 0px, transparent 50%)',
           color: config.textColor,
           fontFamily: config.fontFamily,
         }}
@@ -1111,6 +1113,8 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
       <div
         style={{
           backgroundColor: config.canvasBackgroundColor,
+          backgroundImage:
+            'radial-gradient(at 14% 10%, rgba(125, 211, 252, 0.22) 0px, transparent 50%), radial-gradient(at 86% 88%, rgba(56, 189, 248, 0.14) 0px, transparent 50%)',
           color: config.textColor,
           fontFamily: config.fontFamily,
         }}
@@ -1119,7 +1123,7 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
         {/* Sticky Exam Header */}
         <header
           style={{ backgroundColor: config.cardSurfaceColor }}
-          className="sticky top-0 z-30 border-b border-slate-200/80 px-6 py-3.5"
+          className="sticky top-0 z-30 border-b border-slate-200/70 backdrop-blur-md px-6 py-3.5 shadow-xs"
         >
           <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-4">
             <div className="min-w-0">
@@ -1471,8 +1475,8 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
 
         {/* CROSSCHECKING BEFORE SUBMISSION MODAL */}
         {showCrosscheckModal && (
-          <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
-            <div className="bg-white dark:bg-slate-900 text-slate-900 dark:text-white border border-slate-200 dark:border-slate-800 rounded-xl max-w-xl w-full p-6 space-y-5">
+          <div className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-sm flex items-center justify-center p-4">
+            <div className="fq-frost text-slate-900 dark:text-white rounded-2xl max-w-xl w-full p-6 space-y-5">
               <div className="space-y-1">
                 <h3 className="text-lg font-semibold">Crosscheck Before Submission</h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -1481,27 +1485,27 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
               </div>
 
               <div className="grid grid-cols-3 gap-3 text-center">
-                <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800">
-                  <div className="text-xl font-mono font-semibold tabular-nums text-emerald-600">
+                <div className="fq-frost-soft p-3 rounded-xl">
+                  <div className="text-xl font-mono font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">
                     {answeredCount}
                   </div>
-                  <div className="text-xs text-slate-500">Answered</div>
+                  <div className="text-xs text-slate-500 dark:text-slate-400">Answered</div>
                 </div>
-                <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800">
-                  <div className="text-xl font-mono font-semibold tabular-nums text-amber-600">
+                <div className="fq-frost-soft p-3 rounded-xl">
+                  <div className="text-xl font-mono font-semibold tabular-nums text-amber-600 dark:text-amber-400">
                     {activeQuestions.length - answeredCount}
                   </div>
-                  <div className="text-xs text-slate-500">Unanswered</div>
+                  <div className="text-xs text-slate-500 dark:text-slate-400">Unanswered</div>
                 </div>
-                <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800">
-                  <div className="text-xl font-mono font-semibold tabular-nums text-sky-600">
+                <div className="fq-frost-soft p-3 rounded-xl">
+                  <div className="text-xl font-mono font-semibold tabular-nums text-sky-600 dark:text-sky-400">
                     {flaggedIds.size}
                   </div>
-                  <div className="text-xs text-slate-500">Flagged</div>
+                  <div className="text-xs text-slate-500 dark:text-slate-400">Flagged</div>
                 </div>
               </div>
 
-              <div className="max-h-56 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-lg">
+              <div className="max-h-56 overflow-y-auto divide-y divide-slate-200/50 dark:divide-slate-800/60 border border-slate-200/70 dark:border-slate-800/70 rounded-xl bg-white/40 dark:bg-slate-950/40">
                 {activeQuestions.map((q, idx) => {
                   const hasAns =
                     answers[q.id] !== undefined &&
@@ -1521,17 +1525,17 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
                         </span>
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
-                        <span className={hasAns ? 'text-emerald-600 font-medium' : 'text-red-600 font-medium'}>
+                        <span className={hasAns ? 'text-emerald-600 dark:text-emerald-400 font-medium' : 'text-red-600 dark:text-red-400 font-medium'}>
                           {hasAns ? 'Answered' : 'Missing'}
                         </span>
-                        {flagged && <span className="text-amber-600 font-medium">Flagged</span>}
+                        {flagged && <span className="text-amber-600 dark:text-amber-400 font-medium">Flagged</span>}
                         <button
                           type="button"
                           onClick={() => {
                             if (targetPage >= 0) setCurrentPage(targetPage);
                             setShowCrosscheckModal(false);
                           }}
-                          className="text-sky-600 hover:underline font-medium"
+                          className="text-sky-600 dark:text-sky-400 hover:underline font-medium"
                         >
                           Review
                         </button>
@@ -1545,7 +1549,7 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowCrosscheckModal(false)}
-                  className="px-4 py-2 text-xs font-medium text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 rounded-lg"
+                  className="fq-frost-soft px-4 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 rounded-xl"
                 >
                   Continue Checking
                 </button>
@@ -1554,7 +1558,7 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
                   disabled={submitting}
                   onClick={() => finalizeSubmission(false)}
                   style={{ backgroundColor: config.primaryAccentColor }}
-                  className="px-4 py-2 text-xs font-semibold text-white rounded-lg"
+                  className="px-4 py-2 text-xs font-semibold text-white rounded-xl"
                 >
                   {submitting ? 'Submitting...' : 'Confirm Final Submit'}
                 </button>
@@ -1579,6 +1583,8 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
     <div
       style={{
         backgroundColor: config.canvasBackgroundColor,
+        backgroundImage:
+          'radial-gradient(at 14% 10%, rgba(125, 211, 252, 0.22) 0px, transparent 50%), radial-gradient(at 86% 88%, rgba(56, 189, 248, 0.14) 0px, transparent 50%)',
         color: config.textColor,
         fontFamily: config.fontFamily,
       }}

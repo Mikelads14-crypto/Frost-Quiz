@@ -29,7 +29,7 @@ export const LiveProctoringView: React.FC<LiveProctoringViewProps> = ({
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-200 dark:border-slate-800">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-200/70 dark:border-slate-800/70">
         <div>
           <h2 className="text-xl font-semibold text-slate-900 dark:text-white">
             Live Proctoring Monitor
@@ -44,19 +44,19 @@ export const LiveProctoringView: React.FC<LiveProctoringViewProps> = ({
       </div>
 
       {sessions.length === 0 ? (
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-12 text-center space-y-3">
-          <Eye className="w-8 h-8 mx-auto text-slate-300 dark:text-slate-700" />
+        <div className="fq-frost rounded-2xl p-12 text-center space-y-3">
+          <Eye className="w-8 h-8 mx-auto text-slate-300 dark:text-slate-600" />
           <h3 className="text-base font-semibold text-slate-900 dark:text-white">
             No candidates are currently taking a proctored quiz
           </h3>
-          <p className="text-sm text-slate-500 max-w-md mx-auto">
+          <p className="text-sm text-slate-500 dark:text-slate-400 max-w-md mx-auto">
             Enable <strong>Live Proctoring</strong> inside a quiz&rsquo;s configuration and share the quiz link. The moment a candidate presses Start, their live face camera, screen feed, audio, and activity will appear here.
           </p>
         </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* Active Sessions List */}
-          <div className="lg:col-span-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl divide-y divide-slate-100 dark:divide-slate-800 overflow-hidden">
+          <div className="lg:col-span-4 fq-frost rounded-2xl divide-y divide-slate-200/50 dark:divide-slate-800/60 overflow-hidden">
             {sessions.map((s) => {
               const active = activeSession?.sessionId === s.sessionId;
               return (
@@ -66,8 +66,8 @@ export const LiveProctoringView: React.FC<LiveProctoringViewProps> = ({
                   onClick={() => setSelectedSessionId(s.sessionId)}
                   className={`w-full text-left p-4 transition-colors space-y-1.5 ${
                     active
-                      ? 'bg-sky-50/70 dark:bg-sky-950/40'
-                      : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                      ? 'bg-sky-500/10 dark:bg-sky-500/15'
+                      : 'hover:bg-white/60 dark:hover:bg-slate-800/45'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
@@ -76,13 +76,13 @@ export const LiveProctoringView: React.FC<LiveProctoringViewProps> = ({
                     </span>
                     <span
                       className={`text-xs font-mono tabular-nums font-medium ${
-                        s.warningsCount > 0 ? 'text-red-600' : 'text-emerald-600'
+                        s.warningsCount > 0 ? 'text-red-600 dark:text-red-400' : 'text-emerald-600 dark:text-emerald-400'
                       }`}
                     >
                       {s.warningsCount} warnings
                     </span>
                   </div>
-                  <div className="text-xs text-slate-500 truncate">{s.candidateEmail}</div>
+                  <div className="text-xs text-slate-500 dark:text-slate-400 truncate">{s.candidateEmail}</div>
                   <div className="text-[11px] text-slate-400 font-mono tabular-nums">
                     {s.quizTitle} &middot; Q{s.currentQuestionIndex + 1}/{s.totalQuestions} &middot;{' '}
                     {Math.floor(s.elapsedSeconds / 60)}m {s.elapsedSeconds % 60}s
@@ -96,13 +96,13 @@ export const LiveProctoringView: React.FC<LiveProctoringViewProps> = ({
           {activeSession && (
             <div className="lg:col-span-8 space-y-6">
               {/* Live Video & Screen Display */}
-              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
+              <div className="fq-frost rounded-2xl p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200/60 dark:border-slate-800/70">
                   <div>
                     <h3 className="text-base font-semibold text-slate-900 dark:text-white">
                       {activeSession.candidateName} — {activeSession.quizTitle}
                     </h3>
-                    <div className="text-xs text-slate-500 flex items-center gap-2 mt-0.5">
+                    <div className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-2 mt-0.5">
                       <span>{activeSession.candidateEmail}</span>
                       <span aria-hidden="true">&middot;</span>
                       <span className="inline-flex items-center gap-1 font-mono tabular-nums">
@@ -120,7 +120,7 @@ export const LiveProctoringView: React.FC<LiveProctoringViewProps> = ({
                         'Session terminated by quiz creator.'
                       )
                     }
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-red-600 hover:bg-red-700 rounded-lg"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-red-600 hover:bg-red-700 rounded-xl whitespace-nowrap shrink-0"
                   >
                     <Ban className="w-3.5 h-3.5" />
                     Terminate Exam
@@ -134,7 +134,7 @@ export const LiveProctoringView: React.FC<LiveProctoringViewProps> = ({
                       <Camera className="w-3.5 h-3.5" />
                       Live Face Camera
                     </div>
-                    <div className="aspect-video rounded-lg overflow-hidden bg-slate-950 border border-slate-200 dark:border-slate-800 flex items-center justify-center">
+                    <div className="aspect-video rounded-xl overflow-hidden bg-slate-950 border border-slate-200/70 dark:border-slate-800/70 flex items-center justify-center">
                       {activeSession.latestFaceFrame ? (
                         <img
                           src={activeSession.latestFaceFrame}
@@ -154,7 +154,7 @@ export const LiveProctoringView: React.FC<LiveProctoringViewProps> = ({
                       <Monitor className="w-3.5 h-3.5" />
                       Live Screen Display
                     </div>
-                    <div className="aspect-video rounded-lg overflow-hidden bg-slate-950 border border-slate-200 dark:border-slate-800 flex items-center justify-center">
+                    <div className="aspect-video rounded-xl overflow-hidden bg-slate-950 border border-slate-200/70 dark:border-slate-800/70 flex items-center justify-center">
                       {activeSession.latestScreenFrame ? (
                         <img
                           src={activeSession.latestScreenFrame}
@@ -176,12 +176,12 @@ export const LiveProctoringView: React.FC<LiveProctoringViewProps> = ({
                     value={warningNote}
                     onChange={(e) => setWarningNote(e.target.value)}
                     placeholder="Send live warning message to examinee..."
-                    className="flex-1 px-3 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+                    className="flex-1 px-3.5 py-2 text-xs bg-white/75 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-700/70 rounded-xl focus:outline-none focus:ring-2 focus:ring-sky-500/30"
                   />
                   <button
                     type="button"
                     onClick={() => onSendAction(activeSession.sessionId, 'warn', warningNote)}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-amber-600 hover:bg-amber-700 rounded-lg whitespace-nowrap shrink-0"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-amber-600 hover:bg-amber-700 rounded-xl whitespace-nowrap shrink-0"
                   >
                     <Send className="w-3.5 h-3.5" />
                     Send Live Warning
@@ -191,9 +191,9 @@ export const LiveProctoringView: React.FC<LiveProctoringViewProps> = ({
 
               {/* Live Warnings, Visited Sites & Spoken Audio Stream */}
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-2.5">
+                <div className="fq-frost rounded-2xl p-4 space-y-2.5">
                   <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-white">
-                    <AlertTriangle className="w-3.5 h-3.5 text-red-600" />
+                    <AlertTriangle className="w-3.5 h-3.5 text-red-600 dark:text-red-400" />
                     Warnings ({activeSession.warnings.length})
                   </div>
                   <div className="space-y-2 max-h-52 overflow-y-auto text-xs">
@@ -201,7 +201,7 @@ export const LiveProctoringView: React.FC<LiveProctoringViewProps> = ({
                       <p className="text-slate-400">No violations logged.</p>
                     ) : (
                       activeSession.warnings.map((w) => (
-                        <div key={w.id} className="pb-2 border-b border-slate-100 dark:border-slate-800">
+                        <div key={w.id} className="pb-2 border-b border-slate-200/50 dark:border-slate-800/60">
                           <div className="font-medium text-red-700 dark:text-red-400">{w.message}</div>
                           <div className="text-[11px] font-mono text-slate-400">
                             {new Date(w.timestamp).toLocaleTimeString()}
@@ -212,9 +212,9 @@ export const LiveProctoringView: React.FC<LiveProctoringViewProps> = ({
                   </div>
                 </div>
 
-                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-2.5">
+                <div className="fq-frost rounded-2xl p-4 space-y-2.5">
                   <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-white">
-                    <Globe className="w-3.5 h-3.5 text-amber-600" />
+                    <Globe className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
                     Sites &amp; Window Activity ({activeSession.visitedSites.length})
                   </div>
                   <div className="space-y-2 max-h-52 overflow-y-auto text-xs">
@@ -222,7 +222,7 @@ export const LiveProctoringView: React.FC<LiveProctoringViewProps> = ({
                       <p className="text-slate-400">Stayed on exam tab.</p>
                     ) : (
                       activeSession.visitedSites.map((st) => (
-                        <div key={st.id} className="pb-2 border-b border-slate-100 dark:border-slate-800">
+                        <div key={st.id} className="pb-2 border-b border-slate-200/50 dark:border-slate-800/60">
                           <div className="font-medium text-slate-800 dark:text-slate-200">{st.site}</div>
                           <div className="text-[11px] font-mono text-slate-400">
                             Away {st.awaySeconds}s &middot; {new Date(st.timestamp).toLocaleTimeString()}
@@ -233,9 +233,9 @@ export const LiveProctoringView: React.FC<LiveProctoringViewProps> = ({
                   </div>
                 </div>
 
-                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-2.5">
+                <div className="fq-frost rounded-2xl p-4 space-y-2.5">
                   <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-white">
-                    <Mic className="w-3.5 h-3.5 text-sky-600" />
+                    <Mic className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
                     Spoken Audio ({activeSession.audioTranscripts.length})
                   </div>
                   <div className="space-y-2 max-h-52 overflow-y-auto text-xs">
@@ -243,7 +243,7 @@ export const LiveProctoringView: React.FC<LiveProctoringViewProps> = ({
                       <p className="text-slate-400">No speech detected.</p>
                     ) : (
                       activeSession.audioTranscripts.map((a) => (
-                        <div key={a.id} className="pb-2 border-b border-slate-100 dark:border-slate-800">
+                        <div key={a.id} className="pb-2 border-b border-slate-200/50 dark:border-slate-800/60">
                           <div className="text-slate-800 dark:text-slate-200">&ldquo;{a.text}&rdquo;</div>
                           <div className="text-[11px] font-mono text-slate-400">
                             {new Date(a.timestamp).toLocaleTimeString()}

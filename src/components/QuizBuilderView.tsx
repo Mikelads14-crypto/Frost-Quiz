@@ -166,7 +166,7 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
   return (
     <div className="space-y-6">
       {/* Top Quiz Header & Mode Switcher */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-5">
+      <div className="fq-frost rounded-2xl p-5 space-y-5">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="flex-1 min-w-0 space-y-1.5">
             <input
@@ -174,7 +174,7 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
               value={quiz.title}
               onChange={(e) => updateQuizField('title', e.target.value)}
               placeholder="Untitled Assessment"
-              className="w-full text-xl font-semibold tracking-tight text-slate-900 dark:text-white bg-transparent border-b border-transparent hover:border-slate-200 dark:hover:border-slate-700 focus:border-sky-600 focus:outline-none pb-1"
+              className="w-full text-xl font-semibold tracking-tight text-slate-900 dark:text-white bg-transparent border-b border-transparent hover:border-slate-300/70 dark:hover:border-slate-700 focus:border-sky-500 focus:outline-none pb-1"
             />
             <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
               <span className="font-mono tabular-nums">{quiz.questions.length} questions</span>
@@ -199,7 +199,7 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
                   config: { ...quiz.config, isPublished: st === 'published' },
                 });
               }}
-              className="px-3 py-2 text-xs font-medium bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+              className="px-3 py-2 text-xs font-medium bg-white/75 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-700/70 rounded-xl"
             >
               <option value="published">Published</option>
               <option value="draft">Draft</option>
@@ -209,7 +209,7 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
             <button
               type="button"
               onClick={onJumpToFrostAI}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-sky-700 dark:text-sky-300 bg-sky-50 dark:bg-sky-950/50 hover:bg-sky-100 dark:hover:bg-sky-900/50 border border-sky-200 dark:border-sky-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-sky-700 dark:text-sky-300 bg-sky-500/10 hover:bg-sky-500/15 border border-sky-500/20 rounded-xl transition-colors whitespace-nowrap shrink-0"
             >
               <Sparkles className="w-3.5 h-3.5" />
               Frost AI Generate
@@ -218,7 +218,7 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
             <button
               type="button"
               onClick={() => onOpenExamPreview(quiz)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-950 hover:bg-slate-50 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              className="fq-frost-soft inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-white/80 dark:hover:bg-slate-800/70 rounded-xl transition-colors whitespace-nowrap shrink-0"
             >
               <ExternalLink className="w-3.5 h-3.5" />
               Test Quiz Link
@@ -228,7 +228,7 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
               type="button"
               disabled={saving}
               onClick={() => onSave(quiz)}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-sky-600 hover:bg-sky-700 rounded-lg transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-sky-600 hover:bg-sky-700 rounded-xl transition-colors disabled:opacity-50 whitespace-nowrap shrink-0 shadow-sm shadow-sky-600/20"
             >
               <Save className="w-3.5 h-3.5" />
               {saving ? 'Saving...' : 'Save Quiz'}
@@ -237,14 +237,14 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
         </div>
 
         {/* Sub-Navigation Tabs */}
-        <div className="flex flex-wrap items-center justify-between gap-4 pt-3 border-t border-slate-100 dark:border-slate-800">
-          <div className="inline-flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-950 rounded-lg border border-slate-200 dark:border-slate-800">
+        <div className="flex flex-wrap items-center justify-between gap-4 pt-3 border-t border-slate-200/60 dark:border-slate-800/70">
+          <div className="fq-frost-soft inline-flex items-center gap-1 p-1 rounded-xl">
             <button
               type="button"
               onClick={() => setActiveTab('questions')}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap ${
                 activeTab === 'questions'
-                  ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
+                  ? 'bg-white dark:bg-slate-800/90 text-slate-900 dark:text-white shadow-sm'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
@@ -254,9 +254,9 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
             <button
               type="button"
               onClick={() => setActiveTab('configs')}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap ${
                 activeTab === 'configs'
-                  ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
+                  ? 'bg-white dark:bg-slate-800/90 text-slate-900 dark:text-white shadow-sm'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
@@ -266,9 +266,9 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
             <button
               type="button"
               onClick={() => setActiveTab('share')}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap ${
                 activeTab === 'share'
-                  ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
+                  ? 'bg-white dark:bg-slate-800/90 text-slate-900 dark:text-white shadow-sm'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
@@ -279,7 +279,7 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
 
           {/* Quick Inline Copy Link Control */}
           <div className="flex items-center gap-2">
-            <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-700 overflow-hidden bg-slate-50 dark:bg-slate-950">
+            <div className="fq-frost-soft inline-flex items-center rounded-xl overflow-hidden">
               <button
                 type="button"
                 onClick={() =>
@@ -291,7 +291,7 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
                 className={`px-2.5 py-1.5 text-xs font-medium transition-colors ${
                   quiz.config.linkFormatMode === 'short'
                     ? 'bg-sky-600 text-white'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
                 Shorten
@@ -307,7 +307,7 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
                 className={`px-2.5 py-1.5 text-xs font-medium transition-colors ${
                   quiz.config.linkFormatMode === 'long_descriptive'
                     ? 'bg-sky-600 text-white'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
                 Lengthen
@@ -316,7 +316,7 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
             <button
               type="button"
               onClick={handleCopyLink}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+              className="fq-frost-soft inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 rounded-xl hover:bg-white/80 dark:hover:bg-slate-800/70 whitespace-nowrap shrink-0 transition-colors"
             >
               {copiedLink ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
               {copiedLink ? 'Copied' : 'Copy Quiz Link'}
@@ -329,29 +329,29 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
       {activeTab === 'questions' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* Left Question Outline */}
-          <div className="lg:col-span-4 xl:col-span-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
-            <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+          <div className="lg:col-span-4 xl:col-span-3 fq-frost rounded-2xl overflow-hidden">
+            <div className="p-4 border-b border-slate-200/60 dark:border-slate-800/70 flex items-center justify-between gap-2">
               <span className="text-sm font-semibold text-slate-900 dark:text-white">
                 Question Bank
               </span>
               <button
                 type="button"
                 onClick={() => setShowTypePicker(true)}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-white bg-sky-600 hover:bg-sky-700 rounded-md whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-white bg-sky-600 hover:bg-sky-700 rounded-lg whitespace-nowrap shrink-0"
               >
                 <Plus className="w-3.5 h-3.5" />
                 Add (40 Types)
               </button>
             </div>
 
-            <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-[680px] overflow-y-auto">
+            <div className="divide-y divide-slate-200/50 dark:divide-slate-800/60 max-h-[680px] overflow-y-auto">
               {quiz.questions.length === 0 ? (
                 <div className="p-6 text-center space-y-3">
-                  <p className="text-sm text-slate-500">No questions added yet.</p>
+                  <p className="text-sm text-slate-500 dark:text-slate-400">No questions added yet.</p>
                   <button
                     type="button"
                     onClick={() => setShowTypePicker(true)}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-sky-600 rounded-lg"
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-sky-600 rounded-xl"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     Choose from 40 Question Types
@@ -367,13 +367,13 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
                       onClick={() => setSelectedQuestionId(q.id)}
                       className={`p-3.5 cursor-pointer transition-colors ${
                         active
-                          ? 'bg-sky-50/80 dark:bg-sky-950/40'
-                          : 'hover:bg-slate-50 dark:hover:bg-slate-800/50'
+                          ? 'bg-sky-500/10 dark:bg-sky-500/15'
+                          : 'hover:bg-white/60 dark:hover:bg-slate-800/45'
                       }`}
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0 flex-1 space-y-1">
-                          <div className="flex items-center gap-2 text-xs text-slate-500">
+                          <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
                             <span className="font-mono font-semibold text-slate-800 dark:text-slate-200">
                               Q{idx + 1}
                             </span>
@@ -418,26 +418,26 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
           {/* Right Active Question Editor */}
           <div className="lg:col-span-8 xl:col-span-9">
             {!selectedQuestion ? (
-              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-12 text-center space-y-4">
+              <div className="fq-frost rounded-2xl p-12 text-center space-y-4">
                 <h3 className="text-base font-semibold text-slate-900 dark:text-white">
                   Add your first question
                 </h3>
-                <p className="text-sm text-slate-500 max-w-md mx-auto">
+                <p className="text-sm text-slate-500 dark:text-slate-400 max-w-md mx-auto">
                   Choose from 40 working question types — from rich multiple choice and matrices to math equations, image hotspots, code editors, and spoken audio responses.
                 </p>
                 <button
                   type="button"
                   onClick={() => setShowTypePicker(true)}
-                  className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-sky-600 hover:bg-sky-700 rounded-lg"
+                  className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-sky-600 hover:bg-sky-700 rounded-xl shadow-sm shadow-sky-600/20"
                 >
                   <Plus className="w-4 h-4" />
                   Browse All 40 Question Types
                 </button>
               </div>
             ) : (
-              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-6">
+              <div className="fq-frost rounded-2xl p-6 space-y-6">
                 {/* Question Metadata Bar */}
-                <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-100 dark:border-slate-800">
+                <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-200/60 dark:border-slate-800/70">
                   <div className="flex flex-wrap items-center gap-3">
                     <select
                       aria-label="Question Type"
@@ -454,7 +454,7 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
                           correctionHtml: selectedQuestion.correctionHtml,
                         });
                       }}
-                      className="px-3 py-1.5 text-xs font-medium bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+                      className="px-3 py-1.5 text-xs font-medium bg-white/75 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-700/70 rounded-xl"
                     >
                       {QUESTION_CATEGORIES.map((cat) => (
                         <optgroup key={cat.id} label={cat.label}>
@@ -480,7 +480,7 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
                             points: parseFloat(e.target.value) || 0,
                           })
                         }
-                        className="w-20 px-2 py-1 text-xs font-mono tabular-nums bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded"
+                        className="w-20 px-2.5 py-1 text-xs font-mono tabular-nums bg-white/75 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-700/70 rounded-lg"
                       />
                     </label>
 
@@ -493,7 +493,7 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
                           difficulty: e.target.value as 'easy' | 'medium' | 'hard',
                         })
                       }
-                      className="px-2.5 py-1 text-xs bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded"
+                      className="px-2.5 py-1 text-xs bg-white/75 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-700/70 rounded-lg"
                     >
                       <option value="easy">Easy</option>
                       <option value="medium">Medium</option>
@@ -518,7 +518,7 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
                     <button
                       type="button"
                       onClick={() => duplicateQuestion(selectedQuestion)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs text-slate-600 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-800/70 rounded-lg transition-colors"
                     >
                       <Copy className="w-3.5 h-3.5" />
                       Duplicate
@@ -526,7 +526,7 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
                     <button
                       type="button"
                       onClick={() => removeQuestion(selectedQuestion.id)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 rounded-md"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs text-red-600 dark:text-red-400 hover:bg-red-50/80 dark:hover:bg-red-950/40 rounded-lg transition-colors"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                       Delete
@@ -564,7 +564,7 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
                         return (
                           <div
                             key={opt.id}
-                            className="p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/40 space-y-2.5"
+                            className="fq-frost-soft p-3.5 rounded-xl space-y-2.5"
                           >
                             <div className="flex flex-wrap items-center justify-between gap-2">
                               <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer">
@@ -589,7 +589,7 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
 
                               <div className="flex items-center gap-2">
                                 {isMulti && (
-                                  <label className="inline-flex items-center gap-1 text-xs text-slate-500">
+                                  <label className="inline-flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400">
                                     <span>Per-Option Pts</span>
                                     <input
                                       type="number"
@@ -604,12 +604,12 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
                                           ),
                                         });
                                       }}
-                                      className="w-16 px-2 py-1 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded"
+                                      className="w-16 px-2 py-1 text-xs font-mono bg-white/80 dark:bg-slate-900/75 border border-slate-200/80 dark:border-slate-700/70 rounded-lg"
                                     />
                                   </label>
                                 )}
                                 {selectedQuestion.type === 'image_choice' && (
-                                  <label className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-sky-700 dark:text-sky-300 bg-sky-50 dark:bg-sky-950/50 rounded cursor-pointer">
+                                  <label className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-sky-700 dark:text-sky-300 bg-sky-500/10 border border-sky-500/20 rounded-lg cursor-pointer">
                                     <Upload className="w-3 h-3" />
                                     <span>Upload Image</span>
                                     <input
@@ -653,7 +653,7 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
                                 src={opt.imageUrl}
                                 alt="Option"
                                 referrerPolicy="no-referrer"
-                                className="h-24 rounded object-cover border border-slate-200 dark:border-slate-700"
+                                className="h-24 rounded-lg object-cover border border-slate-200/70 dark:border-slate-700/70"
                               />
                             )}
 
@@ -689,7 +689,7 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
                             ],
                           })
                         }
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800 rounded-lg hover:bg-sky-50 dark:hover:bg-sky-950/40"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-sky-700 dark:text-sky-300 border border-sky-500/25 bg-sky-500/10 rounded-xl hover:bg-sky-500/15 transition-colors"
                       >
                         <Plus className="w-3.5 h-3.5" />
                         Add Option
@@ -709,7 +709,7 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
                     'word_bank',
                     'cloze_dropdown',
                   ].includes(selectedQuestion.type) && (
-                    <div className="space-y-3 p-4 rounded-lg border border-slate-200 dark:border-slate-800">
+                    <div className="fq-frost-soft space-y-3 p-4 rounded-xl">
                       <div className="space-y-1.5">
                         <label className="text-xs font-medium text-slate-600 dark:text-slate-400">
                           {selectedQuestion.type === 'fill_blank' || selectedQuestion.type === 'word_bank' || selectedQuestion.type === 'cloze_dropdown'
@@ -728,7 +728,7 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
                                 .filter(Boolean),
                             })
                           }
-                          className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+                          className="w-full px-3 py-2 text-sm bg-white/75 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-700/70 rounded-xl"
                         />
                       </div>
 
@@ -749,7 +749,7 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
                                   .filter(Boolean),
                               })
                             }
-                            className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+                            className="w-full px-3 py-2 text-sm bg-white/75 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-700/70 rounded-xl"
                           />
                         </div>
                       )}
@@ -771,7 +771,7 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
                                   .map((line) => line.split(',').map((s) => s.trim()).filter(Boolean)),
                               })
                             }
-                            className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg font-mono"
+                            className="w-full px-3 py-2 text-sm bg-white/75 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-700/70 rounded-xl font-mono"
                           />
                         </div>
                       )}
@@ -1376,14 +1376,14 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
                   {['long_essay', 'drawing_canvas', 'file_upload', 'audio_response'].includes(
                     selectedQuestion.type
                   ) && (
-                    <div className="p-3.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-400">
+                    <div className="fq-frost-soft p-3.5 rounded-xl text-xs text-slate-600 dark:text-slate-300">
                       This question type supports Manual Grading or one-click Frost AI Rubric Grading in the Analytics Dashboard. Provide your grading rubric in the Correction / Explanation box below.
                     </div>
                   )}
                 </div>
 
                 {/* Rich Text Correction / Explanation Input */}
-                <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
+                <div className="pt-2 border-t border-slate-200/60 dark:border-slate-800/70">
                   <RichTextEditor
                     label="Correction & Explanation (shown during exam or at the end based on your config)"
                     value={selectedQuestion.correctionHtml}
@@ -1413,7 +1413,7 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
 
       {/* TAB 3: SHARE LINK (SHORTEN / LENGTHEN) */}
       {activeTab === 'share' && (
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-6 max-w-3xl">
+        <div className="fq-frost rounded-2xl p-6 space-y-6 max-w-3xl">
           <div className="space-y-1">
             <h3 className="text-lg font-semibold text-slate-900 dark:text-white">
               Share Assessment Link
@@ -1439,16 +1439,16 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
                   onClick={() =>
                     onChange({ ...quiz, config: { ...quiz.config, linkFormatMode: opt.id } })
                   }
-                  className={`p-4 text-left rounded-lg border transition-colors ${
+                  className={`p-4 text-left rounded-xl border transition-colors ${
                     active
-                      ? 'border-sky-600 bg-sky-50/60 dark:bg-sky-950/40'
-                      : 'border-slate-200 dark:border-slate-800 hover:border-slate-300'
+                      ? 'border-sky-500/80 bg-sky-50/75 dark:bg-sky-950/45 ring-1 ring-sky-500/25'
+                      : 'border-slate-200/80 dark:border-slate-800/70 bg-white/45 dark:bg-slate-950/35 hover:bg-white/75 dark:hover:bg-slate-900/60'
                   }`}
                 >
                   <div className="text-sm font-semibold text-slate-900 dark:text-white">
                     {opt.title}
                   </div>
-                  <div className="text-xs text-slate-500 mt-1">{opt.desc}</div>
+                  <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">{opt.desc}</div>
                 </button>
               );
             })}
@@ -1469,7 +1469,7 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
                 })
               }
               placeholder={slugifyTitle(quiz.title)}
-              className="w-full px-3.5 py-2 text-sm bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+              className="w-full px-3.5 py-2 text-sm bg-white/75 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-700/70 rounded-xl"
             />
           </div>
 
@@ -1482,12 +1482,12 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
                 type="text"
                 readOnly
                 value={currentShareLink}
-                className="flex-1 px-3.5 py-2.5 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-700 dark:text-slate-200"
+                className="flex-1 px-3.5 py-2.5 text-xs font-mono bg-white/75 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-700/70 rounded-xl text-slate-700 dark:text-slate-200"
               />
               <button
                 type="button"
                 onClick={handleCopyLink}
-                className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-xs font-medium text-white bg-sky-600 hover:bg-sky-700 rounded-lg whitespace-nowrap shrink-0"
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-xs font-medium text-white bg-sky-600 hover:bg-sky-700 rounded-xl whitespace-nowrap shrink-0"
               >
                 {copiedLink ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
                 {copiedLink ? 'Copied Link' : 'Copy Link'}
@@ -1495,7 +1495,7 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
               <button
                 type="button"
                 onClick={() => onOpenExamPreview(quiz)}
-                className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+                className="fq-frost-soft inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-xs font-medium text-slate-700 dark:text-slate-200 rounded-xl hover:bg-white/80 dark:hover:bg-slate-800/70 whitespace-nowrap shrink-0"
               >
                 <ExternalLink className="w-4 h-4" />
                 Launch Exam
@@ -1507,35 +1507,35 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
 
       {/* 40 QUESTION TYPES PICKER MODAL */}
       {showTypePicker && (
-        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl w-full max-w-4xl max-h-[85vh] flex flex-col overflow-hidden">
-            <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4">
+        <div className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="fq-frost rounded-2xl w-full max-w-4xl max-h-[85vh] flex flex-col overflow-hidden">
+            <div className="px-6 py-4 border-b border-slate-200/60 dark:border-slate-800/70 flex items-center justify-between gap-4">
               <div>
                 <h3 className="text-base font-semibold text-slate-900 dark:text-white">
                   Choose Question Type (40 Working Types)
                 </h3>
-                <p className="text-xs text-slate-500">
+                <p className="text-xs text-slate-500 dark:text-slate-400">
                   Every type includes full interactive answering, rich text prompts, and grading logic.
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setShowTypePicker(false)}
-                className="p-2 text-slate-400 hover:text-slate-700 dark:hover:text-white rounded-lg"
+                className="p-2 text-slate-400 hover:text-slate-700 dark:hover:text-white rounded-xl"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <div className="px-6 py-3 border-b border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+            <div className="px-6 py-3 border-b border-slate-200/50 dark:border-slate-800/60 flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-1">
                 <button
                   type="button"
                   onClick={() => setTypeCategoryFilter('all')}
-                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${
+                  className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors ${
                     typeCategoryFilter === 'all'
                       ? 'bg-sky-600 text-white'
-                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-white/65 dark:hover:bg-slate-800/60'
                   }`}
                 >
                   All (40)
@@ -1545,10 +1545,10 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
                     key={cat.id}
                     type="button"
                     onClick={() => setTypeCategoryFilter(cat.id)}
-                    className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                    className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap ${
                       typeCategoryFilter === cat.id
                         ? 'bg-sky-600 text-white'
-                        : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                        : 'text-slate-600 dark:text-slate-300 hover:bg-white/65 dark:hover:bg-slate-800/60'
                     }`}
                   >
                     {cat.label}
@@ -1562,7 +1562,7 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
                   value={typeSearch}
                   onChange={(e) => setTypeSearch(e.target.value)}
                   placeholder="Filter 40 types..."
-                  className="pl-8 pr-3 py-1.5 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg w-48"
+                  className="pl-8 pr-3 py-1.5 text-xs bg-white/75 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-700/70 rounded-xl w-48 focus:outline-none focus:ring-2 focus:ring-sky-500/30"
                 />
               </div>
             </div>
@@ -1573,7 +1573,7 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
                   key={def.id}
                   type="button"
                   onClick={() => addQuestionOfType(def.id)}
-                  className="text-left p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 hover:border-sky-600 hover:bg-sky-50/40 dark:hover:bg-sky-950/30 transition-colors space-y-1"
+                  className="fq-frost-soft text-left p-3.5 rounded-xl hover:border-sky-500/70 hover:bg-sky-500/10 transition-colors space-y-1"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-sm font-semibold text-slate-900 dark:text-white">

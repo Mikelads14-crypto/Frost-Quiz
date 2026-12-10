@@ -103,16 +103,16 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
           {label}
         </label>
       )}
-      <div className="border border-slate-200 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-900 overflow-hidden focus-within:ring-2 focus-within:ring-sky-600/25 focus-within:border-sky-600">
+      <div className="border border-slate-200/80 dark:border-slate-700/70 rounded-xl bg-white/75 dark:bg-slate-900/65 backdrop-blur-md overflow-hidden focus-within:ring-2 focus-within:ring-sky-500/30 focus-within:border-sky-500 transition-colors">
         {/* Formatting Toolbar */}
-        <div className="flex flex-wrap items-center gap-1 px-2 py-1.5 bg-slate-50 dark:bg-slate-800/70 border-b border-slate-200 dark:border-slate-700">
+        <div className="flex flex-wrap items-center gap-1 px-2.5 py-1.5 bg-slate-100/65 dark:bg-slate-800/55 border-b border-slate-200/70 dark:border-slate-700/60">
           <select
             aria-label="Font family"
             onChange={(e) => {
               if (e.target.value) exec('fontName', e.target.value);
             }}
             defaultValue=""
-            className="h-7 px-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded text-slate-700 dark:text-slate-200 focus:outline-none"
+            className="h-7 px-1.5 text-xs bg-white/85 dark:bg-slate-900/80 border border-slate-200/80 dark:border-slate-700/70 rounded-lg text-slate-700 dark:text-slate-200 focus:outline-none"
           >
             <option value="" disabled>
               Font
@@ -131,7 +131,7 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
                 if (e.target.value) exec('fontSize', e.target.value);
               }}
               defaultValue=""
-              className="h-7 px-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded text-slate-700 dark:text-slate-200 focus:outline-none"
+              className="h-7 px-1.5 text-xs bg-white/85 dark:bg-slate-900/80 border border-slate-200/80 dark:border-slate-700/70 rounded-lg text-slate-700 dark:text-slate-200 focus:outline-none"
             >
               <option value="" disabled>
                 Size

@@ -49,6 +49,15 @@ interface AnalyticsViewProps {
 
 const CHART_COLORS = ['#0284c7', '#16a34a', '#d97706', '#dc2626', '#6366f1', '#0891b2'];
 
+const FROST_TOOLTIP_STYLE: React.CSSProperties = {
+  backgroundColor: 'rgba(15, 23, 42, 0.88)',
+  borderColor: 'rgba(148, 163, 184, 0.28)',
+  borderRadius: '12px',
+  color: '#f8fafc',
+  backdropFilter: 'blur(12px)',
+  fontSize: '12px',
+};
+
 export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
   quizzes,
   submissions,
@@ -303,7 +312,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
   return (
     <div className="space-y-6">
       {/* Top Per-Quiz Filter & Actions Bar */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-slate-200 dark:border-slate-800">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-slate-200/70 dark:border-slate-800/70">
         <div>
           <h2 className="text-xl font-semibold text-slate-900 dark:text-white">
             Assessment Analytics &amp; Grading
@@ -318,7 +327,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
             aria-label="Filter analytics by quiz"
             value={selectedQuizId}
             onChange={(e) => onSelectQuizId(e.target.value)}
-            className="px-3.5 py-2 text-sm font-medium bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg min-w-[220px]"
+            className="px-3.5 py-2 text-sm font-medium bg-white/75 dark:bg-slate-950/60 backdrop-blur-md border border-slate-200/80 dark:border-slate-700/70 rounded-xl min-w-[220px] focus:outline-none focus:ring-2 focus:ring-sky-500/30"
           >
             <option value="all">All Quizzes ({quizzes.length})</option>
             {quizzes.map((q) => (
@@ -333,7 +342,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
               <button
                 type="button"
                 onClick={() => onConfigureQuiz(selectedQuiz)}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+                className="fq-frost-soft inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 rounded-xl hover:bg-white/80 dark:hover:bg-slate-800/70 whitespace-nowrap shrink-0 transition-colors"
               >
                 <Sliders className="w-3.5 h-3.5" />
                 Configure Quiz
@@ -341,7 +350,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
               <button
                 type="button"
                 onClick={() => onDeleteQuiz(selectedQuiz.id)}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-red-600 bg-white dark:bg-slate-900 border border-red-200 dark:border-red-900/60 rounded-lg hover:bg-red-50 dark:hover:bg-red-950/40 whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-red-600 dark:text-red-400 bg-white/75 dark:bg-slate-950/60 border border-red-200/80 dark:border-red-900/60 rounded-xl hover:bg-red-50/80 dark:hover:bg-red-950/40 whitespace-nowrap shrink-0 transition-colors"
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 Delete Quiz
@@ -352,7 +361,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
           <button
             type="button"
             onClick={exportCsv}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-sky-600 hover:bg-sky-700 rounded-lg whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-sky-600 hover:bg-sky-700 rounded-xl whitespace-nowrap shrink-0 shadow-sm shadow-sky-600/20"
           >
             <Download className="w-3.5 h-3.5" />
             Export CSV
@@ -361,34 +370,34 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
       </div>
 
       {/* 5-Column Clean KPI Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl divide-y lg:divide-y-0 lg:divide-x divide-slate-200 dark:divide-slate-800">
+      <div className="fq-frost rounded-2xl grid grid-cols-2 lg:grid-cols-5 divide-y lg:divide-y-0 lg:divide-x divide-slate-200/60 dark:divide-slate-800/70 overflow-hidden">
         <div className="p-5">
-          <div className="text-xs text-slate-500">Total Submissions</div>
+          <div className="text-xs text-slate-500 dark:text-slate-400">Total Submissions</div>
           <div className="text-2xl font-mono font-semibold tabular-nums text-slate-900 dark:text-white mt-1">
             {kpis.total}
           </div>
         </div>
         <div className="p-5">
-          <div className="text-xs text-slate-500">Average Score</div>
+          <div className="text-xs text-slate-500 dark:text-slate-400">Average Score</div>
           <div className="text-2xl font-mono font-semibold tabular-nums text-slate-900 dark:text-white mt-1">
             {kpis.avgPct}%
           </div>
         </div>
         <div className="p-5">
-          <div className="text-xs text-slate-500">Pass Rate</div>
-          <div className="text-2xl font-mono font-semibold tabular-nums text-emerald-600 mt-1">
+          <div className="text-xs text-slate-500 dark:text-slate-400">Pass Rate</div>
+          <div className="text-2xl font-mono font-semibold tabular-nums text-emerald-600 dark:text-emerald-400 mt-1">
             {kpis.passRate}%
           </div>
         </div>
         <div className="p-5">
-          <div className="text-xs text-slate-500">Pending Manual Marks</div>
-          <div className="text-2xl font-mono font-semibold tabular-nums text-amber-600 mt-1">
+          <div className="text-xs text-slate-500 dark:text-slate-400">Pending Manual Marks</div>
+          <div className="text-2xl font-mono font-semibold tabular-nums text-amber-600 dark:text-amber-400 mt-1">
             {kpis.pendingManual}
           </div>
         </div>
         <div className="p-5">
-          <div className="text-xs text-slate-500">Proctor Warnings</div>
-          <div className="text-2xl font-mono font-semibold tabular-nums text-red-600 mt-1">
+          <div className="text-xs text-slate-500 dark:text-slate-400">Proctor Warnings</div>
+          <div className="text-2xl font-mono font-semibold tabular-nums text-red-600 dark:text-red-400 mt-1">
             {kpis.totalWarnings}
           </div>
         </div>
@@ -396,46 +405,46 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
 
       {/* Graphical Representations */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        <div className="lg:col-span-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
+        <div className="lg:col-span-6 fq-frost rounded-2xl p-5 space-y-4">
           <div>
             <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
               Score Distribution
             </h3>
-            <p className="text-xs text-slate-500">Candidate counts grouped by percentage band</p>
+            <p className="text-xs text-slate-500 dark:text-slate-400">Candidate counts grouped by percentage band</p>
           </div>
           <div className="h-60 w-full">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={distributionData}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
-                <XAxis dataKey="range" tick={{ fontSize: 11 }} />
-                <YAxis allowDecimals={false} tick={{ fontSize: 11 }} />
-                <Tooltip />
-                <Bar dataKey="count" fill="#0284c7" radius={[4, 4, 0, 0]} />
+                <CartesianGrid strokeDasharray="3 3" stroke="rgba(148, 163, 184, 0.22)" vertical={false} />
+                <XAxis dataKey="range" tick={{ fontSize: 11, fill: '#94a3b8' }} axisLine={false} tickLine={false} />
+                <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: '#94a3b8' }} axisLine={false} tickLine={false} />
+                <Tooltip contentStyle={FROST_TOOLTIP_STYLE} cursor={{ fill: 'rgba(56, 189, 248, 0.08)' }} />
+                <Bar dataKey="count" fill="#0284c7" radius={[6, 6, 0, 0]} />
               </BarChart>
             </ResponsiveContainer>
           </div>
         </div>
 
-        <div className="lg:col-span-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
+        <div className="lg:col-span-6 fq-frost rounded-2xl p-5 space-y-4">
           <div>
             <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
               Score Trend Over Submissions
             </h3>
-            <p className="text-xs text-slate-500">Chronological percentage progression across recent attempts</p>
+            <p className="text-xs text-slate-500 dark:text-slate-400">Chronological percentage progression across recent attempts</p>
           </div>
           <div className="h-60 w-full">
             <ResponsiveContainer width="100%" height="100%">
               <AreaChart data={trendData}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
-                <XAxis dataKey="attempt" tick={{ fontSize: 11 }} />
-                <YAxis domain={[0, 100]} tick={{ fontSize: 11 }} />
-                <Tooltip />
+                <CartesianGrid strokeDasharray="3 3" stroke="rgba(148, 163, 184, 0.22)" vertical={false} />
+                <XAxis dataKey="attempt" tick={{ fontSize: 11, fill: '#94a3b8' }} axisLine={false} tickLine={false} />
+                <YAxis domain={[0, 100]} tick={{ fontSize: 11, fill: '#94a3b8' }} axisLine={false} tickLine={false} />
+                <Tooltip contentStyle={FROST_TOOLTIP_STYLE} />
                 <Area
                   type="monotone"
                   dataKey="score"
                   stroke="#0284c7"
                   fill="#0284c7"
-                  fillOpacity={0.14}
+                  fillOpacity={0.18}
                   strokeWidth={2}
                 />
               </AreaChart>
@@ -444,21 +453,21 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
         </div>
 
         {selectedQuiz && questionAccuracyData.length > 0 && (
-          <div className="lg:col-span-7 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
+          <div className="lg:col-span-7 fq-frost rounded-2xl p-5 space-y-4">
             <div>
               <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
                 Per-Question Accuracy (%) — {selectedQuiz.title}
               </h3>
-              <p className="text-xs text-slate-500">Identify high-difficulty questions where candidates struggle</p>
+              <p className="text-xs text-slate-500 dark:text-slate-400">Identify high-difficulty questions where candidates struggle</p>
             </div>
             <div className="h-60 w-full">
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={questionAccuracyData}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
-                  <XAxis dataKey="label" tick={{ fontSize: 11 }} />
-                  <YAxis domain={[0, 100]} tick={{ fontSize: 11 }} />
-                  <Tooltip />
-                  <Bar dataKey="accuracy" fill="#16a34a" radius={[4, 4, 0, 0]} />
+                  <CartesianGrid strokeDasharray="3 3" stroke="rgba(148, 163, 184, 0.22)" vertical={false} />
+                  <XAxis dataKey="label" tick={{ fontSize: 11, fill: '#94a3b8' }} axisLine={false} tickLine={false} />
+                  <YAxis domain={[0, 100]} tick={{ fontSize: 11, fill: '#94a3b8' }} axisLine={false} tickLine={false} />
+                  <Tooltip contentStyle={FROST_TOOLTIP_STYLE} cursor={{ fill: 'rgba(22, 163, 74, 0.08)' }} />
+                  <Bar dataKey="accuracy" fill="#16a34a" radius={[6, 6, 0, 0]} />
                 </BarChart>
               </ResponsiveContainer>
             </div>
@@ -468,15 +477,15 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
         <div
           className={
             selectedQuiz && questionAccuracyData.length > 0
-              ? 'lg:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4'
-              : 'lg:col-span-12 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4'
+              ? 'lg:col-span-5 fq-frost rounded-2xl p-5 space-y-4'
+              : 'lg:col-span-12 fq-frost rounded-2xl p-5 space-y-4'
           }
         >
           <div>
             <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
               Proctor Warnings Breakdown
             </h3>
-            <p className="text-xs text-slate-500">Violation categories logged across monitored sessions</p>
+            <p className="text-xs text-slate-500 dark:text-slate-400">Violation categories logged across monitored sessions</p>
           </div>
           {warningBreakdown.length === 0 ? (
             <div className="h-52 flex items-center justify-center text-xs text-slate-400">
@@ -499,7 +508,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
                       <Cell key={i} fill={CHART_COLORS[i % CHART_COLORS.length]} />
                     ))}
                   </Pie>
-                  <Tooltip />
+                  <Tooltip contentStyle={FROST_TOOLTIP_STYLE} />
                 </PieChart>
               </ResponsiveContainer>
             </div>
@@ -508,9 +517,9 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
       </div>
 
       {/* Submissions Table with Search & Filters */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
-        <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-950 rounded-lg border border-slate-200 dark:border-slate-800">
+      <div className="fq-frost rounded-2xl overflow-hidden">
+        <div className="p-4 border-b border-slate-200/60 dark:border-slate-800/70 flex flex-wrap items-center justify-between gap-3">
+          <div className="fq-frost-soft flex items-center gap-1 p-1 rounded-xl">
             {(
               [
                 { id: 'all', label: 'All Results' },
@@ -522,10 +531,10 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
                 key={tab.id}
                 type="button"
                 onClick={() => setStatusFilter(tab.id)}
-                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap ${
                   statusFilter === tab.id
-                    ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
-                    : 'text-slate-600 dark:text-slate-400'
+                    ? 'bg-white dark:bg-slate-800/90 text-slate-900 dark:text-white shadow-sm'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
                 {tab.label}
@@ -540,7 +549,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search candidate name or email..."
-              className="pl-9 pr-3.5 py-1.5 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg w-64"
+              className="pl-9 pr-3.5 py-1.5 text-xs bg-white/75 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-700/70 rounded-xl w-64 focus:outline-none focus:ring-2 focus:ring-sky-500/30"
             />
           </div>
         </div>
@@ -548,7 +557,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
-              <tr className="border-b border-slate-200 dark:border-slate-800 text-xs text-slate-500 bg-slate-50/70 dark:bg-slate-950/50">
+              <tr className="border-b border-slate-200/60 dark:border-slate-800/70 text-xs text-slate-500 dark:text-slate-400 bg-white/40 dark:bg-slate-950/40">
                 <th className="py-3 px-4 font-medium">Candidate</th>
                 <th className="py-3 px-4 font-medium">Quiz</th>
                 <th className="py-3 px-4 font-medium text-right">Score</th>
@@ -558,10 +567,10 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
                 <th className="py-3 px-4 font-medium text-right">Actions</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-sm">
+            <tbody className="divide-y divide-slate-200/50 dark:divide-slate-800/60 text-sm">
               {scopedSubmissions.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="py-12 text-center text-sm text-slate-500">
+                  <td colSpan={7} className="py-12 text-center text-sm text-slate-500 dark:text-slate-400">
                     No submissions yet. Share a published quiz link and results will appear here immediately upon submission.
                   </td>
                 </tr>
@@ -569,13 +578,13 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
                 scopedSubmissions.map((sub) => (
                   <tr
                     key={sub.id}
-                    className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors"
+                    className="hover:bg-white/60 dark:hover:bg-slate-800/45 transition-colors"
                   >
                     <td className="py-3 px-4">
                       <div className="font-medium text-slate-900 dark:text-white">
                         {sub.candidateName}
                       </div>
-                      <div className="text-xs text-slate-500">{sub.candidateEmail}</div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400">{sub.candidateEmail}</div>
                     </td>
                     <td className="py-3 px-4 text-xs text-slate-600 dark:text-slate-300">
                       {quizMap.get(sub.quizId)?.title || sub.quizId}
@@ -586,7 +595,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
                       </div>
                       <div
                         className={`text-xs ${
-                          sub.passed ? 'text-emerald-600' : 'text-red-600'
+                          sub.passed ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'
                         }`}
                       >
                         {sub.percentage}% · {sub.passed ? 'Pass' : 'Fail'}
@@ -596,8 +605,8 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
                       <span
                         className={
                           sub.gradingStatus === 'pending_manual'
-                            ? 'text-amber-600 font-medium'
-                            : 'text-emerald-600 font-medium'
+                            ? 'text-amber-600 dark:text-amber-400 font-medium'
+                            : 'text-emerald-600 dark:text-emerald-400 font-medium'
                         }
                       >
                         {sub.gradingStatus === 'pending_manual'
@@ -611,14 +620,14 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
                       <span
                         className={
                           sub.proctorWarningsCount > 0
-                            ? 'text-red-600 font-semibold'
-                            : 'text-slate-500'
+                            ? 'text-red-600 dark:text-red-400 font-semibold'
+                            : 'text-slate-500 dark:text-slate-400'
                         }
                       >
                         {sub.proctorWarningsCount}
                       </span>
                     </td>
-                    <td className="py-3 px-4 text-right font-mono tabular-nums text-xs text-slate-500">
+                    <td className="py-3 px-4 text-right font-mono tabular-nums text-xs text-slate-500 dark:text-slate-400">
                       {Math.floor(sub.timeSpentSeconds / 60)}m {sub.timeSpentSeconds % 60}s
                     </td>
                     <td className="py-3 px-4 text-right">
@@ -626,7 +635,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
                         <button
                           type="button"
                           onClick={() => openInspector(sub)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-sky-700 dark:text-sky-300 bg-sky-50 dark:bg-sky-950/50 hover:bg-sky-100 rounded-md whitespace-nowrap"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-sky-700 dark:text-sky-300 bg-sky-500/10 hover:bg-sky-500/15 border border-sky-500/20 rounded-lg whitespace-nowrap transition-colors"
                         >
                           <ClipboardCheck className="w-3.5 h-3.5" />
                           Mark &amp; Inspect
@@ -634,7 +643,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
                         <button
                           type="button"
                           onClick={() => onDeleteSubmission(sub.quizId, sub.id)}
-                          className="p-1.5 text-slate-400 hover:text-red-600 rounded"
+                          className="p-1.5 text-slate-400 hover:text-red-600 rounded-lg"
                           title="Delete submission"
                         >
                           <Trash2 className="w-4 h-4" />
@@ -651,22 +660,22 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
 
       {/* SUBMISSION INSPECTOR MODAL: MANUAL/AI GRADING + FULL PROCTOR EVIDENCE */}
       {inspectingSub && (
-        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl w-full max-w-5xl max-h-[90vh] flex flex-col overflow-hidden">
+        <div className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="fq-frost rounded-2xl w-full max-w-5xl max-h-[90vh] flex flex-col overflow-hidden">
             {/* Modal Header */}
-            <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4">
+            <div className="px-6 py-4 border-b border-slate-200/60 dark:border-slate-800/70 flex items-center justify-between gap-4">
               <div>
                 <h3 className="text-base font-semibold text-slate-900 dark:text-white">
                   {inspectingSub.candidateName} &middot; {inspectedQuiz?.title || 'Submission'}
                 </h3>
-                <div className="text-xs text-slate-500 flex items-center gap-2 mt-0.5">
+                <div className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-2 mt-0.5">
                   <span>{inspectingSub.candidateEmail}</span>
                   <span aria-hidden="true">&middot;</span>
                   <span className="font-mono tabular-nums">
                     Score: {inspectingSub.score}/{inspectingSub.maxScore} ({inspectingSub.percentage}%)
                   </span>
                   <span aria-hidden="true">&middot;</span>
-                  <span className="font-mono tabular-nums text-red-600">
+                  <span className="font-mono tabular-nums text-red-600 dark:text-red-400">
                     {inspectingSub.proctorWarningsCount} proctor warnings
                   </span>
                 </div>
@@ -674,21 +683,21 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
               <button
                 type="button"
                 onClick={() => setInspectingSub(null)}
-                className="p-2 text-slate-400 hover:text-slate-700 dark:hover:text-white"
+                className="p-2 text-slate-400 hover:text-slate-700 dark:hover:text-white rounded-xl"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
             {/* Inspector Tabs */}
-            <div className="px-6 py-3 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-4">
-              <div className="inline-flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-950 rounded-lg border border-slate-200 dark:border-slate-800">
+            <div className="px-6 py-3 border-b border-slate-200/50 dark:border-slate-800/60 flex items-center justify-between gap-4">
+              <div className="fq-frost-soft inline-flex items-center gap-1 p-1 rounded-xl">
                 <button
                   type="button"
                   onClick={() => setInspectTab('grading')}
-                  className={`px-3.5 py-1.5 text-xs font-medium rounded-md ${
+                  className={`px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors ${
                     inspectTab === 'grading'
-                      ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
+                      ? 'bg-white dark:bg-slate-800/90 text-slate-900 dark:text-white shadow-sm'
                       : 'text-slate-600 dark:text-slate-400'
                   }`}
                 >
@@ -697,9 +706,9 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setInspectTab('proctoring')}
-                  className={`px-3.5 py-1.5 text-xs font-medium rounded-md ${
+                  className={`px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors ${
                     inspectTab === 'proctoring'
-                      ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
+                      ? 'bg-white dark:bg-slate-800/90 text-slate-900 dark:text-white shadow-sm'
                       : 'text-slate-600 dark:text-slate-400'
                   }`}
                 >
@@ -712,7 +721,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
                   type="button"
                   disabled={savingGrades}
                   onClick={handleSaveManualGrades}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-sky-600 hover:bg-sky-700 rounded-lg disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-sky-600 hover:bg-sky-700 rounded-xl disabled:opacity-50"
                 >
                   <CheckCircle2 className="w-4 h-4" />
                   {savingGrades ? 'Saving Marks...' : 'Save Final Marks'}
@@ -745,11 +754,11 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
                     return (
                       <div
                         key={q.id}
-                        className="p-4 rounded-lg border border-slate-200 dark:border-slate-800 space-y-3"
+                        className="fq-frost-soft p-4 rounded-xl space-y-3"
                       >
                         <div className="flex flex-wrap items-start justify-between gap-3">
                           <div className="space-y-1 flex-1 min-w-0">
-                            <div className="text-xs font-mono text-slate-500">
+                            <div className="text-xs font-mono text-slate-500 dark:text-slate-400">
                               Q{idx + 1} &middot; {q.type.replace(/_/g, ' ')} &middot; Max {q.points} pts
                             </div>
                             <div className="text-sm font-medium text-slate-900 dark:text-white">
@@ -762,7 +771,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
                               type="button"
                               disabled={aiGradingId === q.id}
                               onClick={() => handleAiGradeQuestion(inspectingSub, q.id)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-sky-700 dark:text-sky-300 bg-sky-50 dark:bg-sky-950/50 border border-sky-200 dark:border-sky-800 rounded-md hover:bg-sky-100 disabled:opacity-50"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-sky-700 dark:text-sky-300 bg-sky-500/10 border border-sky-500/20 rounded-lg hover:bg-sky-500/15 disabled:opacity-50"
                             >
                               <Sparkles className="w-3.5 h-3.5" />
                               {aiGradingId === q.id ? 'Grading...' : 'Frost AI Grade'}
@@ -790,14 +799,14 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
                                     },
                                   }));
                                 }}
-                                className="w-20 px-2 py-1 text-xs font-mono tabular-nums bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded text-right"
+                                className="w-20 px-2 py-1 text-xs font-mono tabular-nums bg-white/80 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-700/70 rounded-lg text-right"
                               />
-                              <span className="text-xs font-mono text-slate-500">/ {q.points}</span>
+                              <span className="text-xs font-mono text-slate-500 dark:text-slate-400">/ {q.points}</span>
                             </div>
                           </div>
                         </div>
 
-                        <div className="p-3 rounded bg-slate-50 dark:bg-slate-950 text-xs text-slate-700 dark:text-slate-300 space-y-2">
+                        <div className="p-3 rounded-xl bg-white/55 dark:bg-slate-950/55 border border-slate-200/50 dark:border-slate-800/60 text-xs text-slate-700 dark:text-slate-300 space-y-2">
                           <div>
                             <strong>Candidate Response:</strong> {formattedAns}
                           </div>
@@ -806,7 +815,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
                               src={rawAns}
                               alt="Candidate sketch"
                               referrerPolicy="no-referrer"
-                              className="max-h-40 rounded border border-slate-200 bg-white"
+                              className="max-h-40 rounded-lg border border-slate-200 bg-white"
                             />
                           )}
                           {rawAns?.dataUrl && (
@@ -814,7 +823,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
                               src={rawAns.dataUrl}
                               alt="Candidate upload"
                               referrerPolicy="no-referrer"
-                              className="max-h-40 rounded border border-slate-200"
+                              className="max-h-40 rounded-lg border border-slate-200"
                             />
                           )}
                         </div>
@@ -829,7 +838,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
                             }))
                           }
                           placeholder="Add grader feedback or rationale..."
-                          className="w-full px-3 py-1.5 text-xs bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+                          className="w-full px-3 py-1.5 text-xs bg-white/75 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-700/70 rounded-xl"
                         />
                       </div>
                     );
@@ -842,11 +851,11 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                     <div className="space-y-3">
                       <div className="flex items-center gap-1.5 text-sm font-semibold text-slate-900 dark:text-white">
-                        <Camera className="w-4 h-4 text-sky-600" />
+                        <Camera className="w-4 h-4 text-sky-600 dark:text-sky-400" />
                         Face Camera Captures
                       </div>
                       {(inspectingSub.evidenceUrls || []).filter((e) => e.kind === 'face').length === 0 ? (
-                        <div className="p-6 text-center text-xs text-slate-400 border border-slate-200 dark:border-slate-800 rounded-lg">
+                        <div className="fq-frost-soft p-6 text-center text-xs text-slate-400 rounded-xl">
                           No face camera snapshots recorded for this attempt.
                         </div>
                       ) : (
@@ -856,7 +865,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
                             .map((ev) => (
                               <div
                                 key={ev.id}
-                                className="rounded-lg overflow-hidden border border-slate-200 dark:border-slate-800"
+                                className="fq-frost-soft rounded-xl overflow-hidden"
                               >
                                 <img
                                   src={ev.url}
@@ -864,7 +873,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
                                   referrerPolicy="no-referrer"
                                   className="w-full h-32 object-cover bg-slate-950"
                                 />
-                                <div className="p-2 text-[11px] text-slate-500">
+                                <div className="p-2 text-[11px] text-slate-500 dark:text-slate-400">
                                   <div className="font-medium text-slate-700 dark:text-slate-200 truncate">
                                     {ev.label}
                                   </div>
@@ -880,11 +889,11 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
 
                     <div className="space-y-3">
                       <div className="flex items-center gap-1.5 text-sm font-semibold text-slate-900 dark:text-white">
-                        <Monitor className="w-4 h-4 text-sky-600" />
+                        <Monitor className="w-4 h-4 text-sky-600 dark:text-sky-400" />
                         Screen Display Captures
                       </div>
                       {(inspectingSub.evidenceUrls || []).filter((e) => e.kind === 'screen').length === 0 ? (
-                        <div className="p-6 text-center text-xs text-slate-400 border border-slate-200 dark:border-slate-800 rounded-lg">
+                        <div className="fq-frost-soft p-6 text-center text-xs text-slate-400 rounded-xl">
                           No screen display captures recorded for this attempt.
                         </div>
                       ) : (
@@ -894,7 +903,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
                             .map((ev) => (
                               <div
                                 key={ev.id}
-                                className="rounded-lg overflow-hidden border border-slate-200 dark:border-slate-800"
+                                className="fq-frost-soft rounded-xl overflow-hidden"
                               >
                                 <img
                                   src={ev.url}
@@ -902,7 +911,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
                                   referrerPolicy="no-referrer"
                                   className="w-full h-32 object-cover bg-slate-950"
                                 />
-                                <div className="p-2 text-[11px] text-slate-500">
+                                <div className="p-2 text-[11px] text-slate-500 dark:text-slate-400">
                                   <div className="font-medium text-slate-700 dark:text-slate-200 truncate">
                                     {ev.label}
                                   </div>
@@ -919,9 +928,9 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
 
                   {/* Sites Visited, Audio Spoken, & Proctor Warning Log */}
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-                    <div className="p-4 rounded-lg border border-slate-200 dark:border-slate-800 space-y-3">
+                    <div className="fq-frost-soft p-4 rounded-xl space-y-3">
                       <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-white">
-                        <Globe className="w-4 h-4 text-amber-600" />
+                        <Globe className="w-4 h-4 text-amber-600 dark:text-amber-400" />
                         Sites / External Tabs Visited ({(inspectingSub.visitedSites || []).length})
                       </div>
                       <div className="space-y-2 max-h-60 overflow-y-auto text-xs">
@@ -929,9 +938,9 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
                           <p className="text-slate-400">No external site or window switches detected.</p>
                         ) : (
                           inspectingSub.visitedSites.map((st) => (
-                            <div key={st.id} className="pb-2 border-b border-slate-100 dark:border-slate-800">
+                            <div key={st.id} className="pb-2 border-b border-slate-200/50 dark:border-slate-800/60">
                               <div className="font-medium text-slate-800 dark:text-slate-200">{st.site}</div>
-                              <div className="text-[11px] text-slate-500">
+                              <div className="text-[11px] text-slate-500 dark:text-slate-400">
                                 {st.reason} &middot; Away {st.awaySeconds}s
                               </div>
                               <div className="text-[10px] font-mono text-slate-400">
@@ -943,9 +952,9 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
                       </div>
                     </div>
 
-                    <div className="p-4 rounded-lg border border-slate-200 dark:border-slate-800 space-y-3">
+                    <div className="fq-frost-soft p-4 rounded-xl space-y-3">
                       <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-white">
-                        <Mic className="w-4 h-4 text-sky-600" />
+                        <Mic className="w-4 h-4 text-sky-600 dark:text-sky-400" />
                         Audio Spoken During Exam ({(inspectingSub.audioTranscripts || []).length})
                       </div>
                       <div className="space-y-2 max-h-60 overflow-y-auto text-xs">
@@ -953,7 +962,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
                           <p className="text-slate-400">No spoken audio recorded during this exam.</p>
                         ) : (
                           inspectingSub.audioTranscripts.map((a) => (
-                            <div key={a.id} className="pb-2 border-b border-slate-100 dark:border-slate-800">
+                            <div key={a.id} className="pb-2 border-b border-slate-200/50 dark:border-slate-800/60">
                               <div className="text-slate-800 dark:text-slate-200">
                                 &ldquo;{a.text}&rdquo;
                               </div>
@@ -967,9 +976,9 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
                       </div>
                     </div>
 
-                    <div className="p-4 rounded-lg border border-slate-200 dark:border-slate-800 space-y-3">
+                    <div className="fq-frost-soft p-4 rounded-xl space-y-3">
                       <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-white">
-                        <AlertTriangle className="w-4 h-4 text-red-600" />
+                        <AlertTriangle className="w-4 h-4 text-red-600 dark:text-red-400" />
                         Proctor Warnings ({(inspectingSub.proctorWarnings || []).length})
                       </div>
                       <div className="space-y-2 max-h-60 overflow-y-auto text-xs">
@@ -977,7 +986,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
                           <p className="text-slate-400">Clean session — 0 proctor warnings.</p>
                         ) : (
                           inspectingSub.proctorWarnings.map((w) => (
-                            <div key={w.id} className="pb-2 border-b border-slate-100 dark:border-slate-800">
+                            <div key={w.id} className="pb-2 border-b border-slate-200/50 dark:border-slate-800/60">
                               <div className="font-medium text-red-700 dark:text-red-400">{w.message}</div>
                               <div className="text-[10px] font-mono text-slate-400">
                                 {w.type} &middot; {w.severity} &middot; {new Date(w.timestamp).toLocaleTimeString()}

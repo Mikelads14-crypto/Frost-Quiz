@@ -321,10 +321,10 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
   return (
     <div className="space-y-6">
       {/* Header + Model Selector */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-5">
+      <div className="fq-frost rounded-2xl p-5 space-y-5">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-lg bg-sky-600 text-white flex items-center justify-center shrink-0">
+            <div className="w-10 h-10 rounded-xl bg-sky-600 text-white shadow-sm shadow-sky-600/25 flex items-center justify-center shrink-0">
               <Snowflake className="w-5 h-5" />
             </div>
             <div>
@@ -335,14 +335,14 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
             </div>
           </div>
 
-          <div className="inline-flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-950 rounded-lg border border-slate-200 dark:border-slate-800">
+          <div className="fq-frost-soft inline-flex items-center gap-1 p-1 rounded-xl">
             <button
               type="button"
               onClick={() => setMode('chat')}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap ${
                 mode === 'chat'
-                  ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
-                  : 'text-slate-600 dark:text-slate-400'
+                  ? 'bg-white dark:bg-slate-800/90 text-slate-900 dark:text-white shadow-sm'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
               <MessageSquare className="w-3.5 h-3.5" />
@@ -351,10 +351,10 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
             <button
               type="button"
               onClick={() => setMode('quiz_generator')}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap ${
                 mode === 'quiz_generator'
-                  ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
-                  : 'text-slate-600 dark:text-slate-400'
+                  ? 'bg-white dark:bg-slate-800/90 text-slate-900 dark:text-white shadow-sm'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
               <FileQuestion className="w-3.5 h-3.5" />
@@ -376,16 +376,16 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
                   setSelectedModel(m.id);
                   if (!m.canCreateImages) setCreateImageToggle(false);
                 }}
-                className={`text-left p-3.5 rounded-lg border transition-colors space-y-1 ${
+                className={`text-left p-3.5 rounded-xl border transition-colors space-y-1 ${
                   active
-                    ? 'border-sky-600 bg-sky-50/60 dark:bg-sky-950/40'
-                    : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+                    ? 'border-sky-500/80 bg-sky-50/75 dark:bg-sky-950/45 ring-1 ring-sky-500/25'
+                    : 'border-slate-200/80 dark:border-slate-800/70 bg-white/45 dark:bg-slate-950/35 hover:bg-white/75 dark:hover:bg-slate-900/60'
                 }`}
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-sm font-semibold text-slate-900 dark:text-white">{m.name}</span>
                   {m.canCreateImages && modelUse && (
-                    <span className="text-[11px] font-mono tabular-nums text-slate-500">
+                    <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
                       {modelUse.usedToday}/{modelUse.dailyLimit} imgs
                     </span>
                   )}
@@ -402,23 +402,23 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
       {mode === 'chat' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* History Sidebar */}
-          <div className="lg:col-span-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
-            <div className="p-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+          <div className="lg:col-span-3 fq-frost rounded-2xl overflow-hidden">
+            <div className="p-3.5 border-b border-slate-200/60 dark:border-slate-800/70 flex items-center justify-between">
               <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
                 Frost AI History ({threads.length})
               </span>
               <button
                 type="button"
                 onClick={() => onCreateThread(selectedModel)}
-                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-white bg-sky-600 hover:bg-sky-700 rounded-md"
+                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-white bg-sky-600 hover:bg-sky-700 rounded-lg whitespace-nowrap shrink-0"
               >
                 <Plus className="w-3.5 h-3.5" />
                 New Chat
               </button>
             </div>
-            <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-[540px] overflow-y-auto">
+            <div className="divide-y divide-slate-200/50 dark:divide-slate-800/60 max-h-[540px] overflow-y-auto">
               {threads.length === 0 ? (
-                <div className="p-5 text-xs text-slate-500 text-center">
+                <div className="p-5 text-xs text-slate-500 dark:text-slate-400 text-center">
                   Start a conversation to save your Frost AI history.
                 </div>
               ) : (
@@ -430,8 +430,8 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
                       onClick={() => onSelectThread(t.id)}
                       className={`p-3 cursor-pointer flex items-center justify-between gap-2 transition-colors ${
                         active
-                          ? 'bg-sky-50/80 dark:bg-sky-950/40'
-                          : 'hover:bg-slate-50 dark:hover:bg-slate-800/50'
+                          ? 'bg-sky-500/10 dark:bg-sky-500/15'
+                          : 'hover:bg-white/60 dark:hover:bg-slate-800/45'
                       }`}
                     >
                       <div className="min-w-0 flex-1">
@@ -461,18 +461,18 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
           </div>
 
           {/* Chat Workspace */}
-          <div className="lg:col-span-9 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl flex flex-col h-[620px] overflow-hidden">
+          <div className="lg:col-span-9 fq-frost rounded-2xl flex flex-col h-[620px] overflow-hidden">
             <div className="flex-1 overflow-y-auto p-6 space-y-5">
               {!activeThread || activeThread.messages.length === 0 ? (
                 <div className="h-full flex flex-col items-center justify-center text-center max-w-md mx-auto space-y-4">
-                  <div className="w-12 h-12 rounded-xl bg-sky-50 dark:bg-sky-950/60 text-sky-600 flex items-center justify-center">
+                  <div className="w-12 h-12 rounded-2xl bg-sky-500/15 text-sky-600 dark:text-sky-400 flex items-center justify-center">
                     <Snowflake className="w-6 h-6" />
                   </div>
                   <div className="space-y-1">
                     <h3 className="text-base font-semibold text-slate-900 dark:text-white">
                       Ask Frost AI ({currentModelSpec.name})
                     </h3>
-                    <p className="text-sm text-slate-500">
+                    <p className="text-sm text-slate-500 dark:text-slate-400">
                       Get help with daily planning, homework, writing, image analysis, or create custom visual diagrams and illustrations.
                     </p>
                   </div>
@@ -487,7 +487,7 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
                         key={sample}
                         type="button"
                         onClick={() => setPromptInput(sample)}
-                        className="p-2.5 text-left text-xs text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-800 rounded-lg hover:border-sky-600 transition-colors"
+                        className="fq-frost-soft p-2.5 text-left text-xs text-slate-700 dark:text-slate-300 rounded-xl hover:border-sky-500/60 transition-colors"
                       >
                         {sample}
                       </button>
@@ -501,10 +501,10 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
                     className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}
                   >
                     <div
-                      className={`max-w-[82%] rounded-xl px-4 py-3 space-y-2.5 text-sm leading-relaxed ${
+                      className={`max-w-[82%] rounded-2xl px-4 py-3 space-y-2.5 text-sm leading-relaxed ${
                         m.role === 'user'
-                          ? 'bg-sky-600 text-white'
-                          : 'bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-200'
+                          ? 'bg-sky-600 text-white shadow-sm shadow-sky-600/20'
+                          : 'fq-frost-soft text-slate-800 dark:text-slate-100'
                       }`}
                     >
                       <div className="text-[11px] opacity-75">
@@ -530,7 +530,7 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
                             src={m.generatedImage}
                             alt="Frost AI generated illustration"
                             referrerPolicy="no-referrer"
-                            className="w-full max-w-lg rounded-lg border border-slate-200 dark:border-slate-700 bg-white"
+                            className="w-full max-w-lg rounded-xl border border-slate-200/70 dark:border-slate-700/70 bg-white"
                           />
                           <a
                             href={m.generatedImage}
@@ -550,7 +550,7 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
             </div>
 
             {chatError && (
-              <div className="mx-4 mb-2 px-3.5 py-2 text-xs text-red-700 bg-red-50 dark:bg-red-950/40 dark:text-red-300 border border-red-200 dark:border-red-900 rounded-lg">
+              <div className="mx-4 mb-2 px-3.5 py-2 text-xs text-red-700 bg-red-50/90 dark:bg-red-950/50 dark:text-red-300 border border-red-200/80 dark:border-red-900 rounded-xl">
                 {chatError}
               </div>
             )}
@@ -558,7 +558,7 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
             {/* Chat Input Form */}
             <form
               onSubmit={handleSendChat}
-              className="p-4 border-t border-slate-200 dark:border-slate-800 space-y-3 bg-slate-50/50 dark:bg-slate-950/50"
+              className="p-4 border-t border-slate-200/60 dark:border-slate-800/70 space-y-3 bg-white/45 dark:bg-slate-950/45"
             >
               {chatImages.length > 0 && (
                 <div className="flex flex-wrap gap-2">
@@ -568,7 +568,7 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
                         src={img}
                         alt="Attached preview"
                         referrerPolicy="no-referrer"
-                        className="h-16 w-16 object-cover rounded-lg border border-slate-200 dark:border-slate-700"
+                        className="h-16 w-16 object-cover rounded-xl border border-slate-200/80 dark:border-slate-700"
                       />
                       <button
                         type="button"
@@ -585,7 +585,7 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
               <div className="flex items-center gap-2">
                 <label
                   title="Attach image(s)"
-                  className="p-2.5 text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 rounded-lg cursor-pointer shrink-0"
+                  className="p-2.5 text-slate-600 dark:text-slate-300 hover:bg-white/80 dark:hover:bg-slate-800/70 rounded-xl cursor-pointer shrink-0 transition-colors"
                 >
                   <ImagePlus className="w-4 h-4" />
                   <input
@@ -601,10 +601,10 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
                   <button
                     type="button"
                     onClick={() => setCreateImageToggle(!createImageToggle)}
-                    className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+                    className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-xl border transition-colors whitespace-nowrap shrink-0 ${
                       createImageToggle
                         ? 'bg-sky-600 text-white border-sky-600'
-                        : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                        : 'bg-white/75 dark:bg-slate-900/65 text-slate-600 dark:text-slate-300 border-slate-200/80 dark:border-slate-700/70'
                     }`}
                   >
                     <Wand2 className="w-3.5 h-3.5" />
@@ -626,13 +626,13 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
                       ? `Describe an image or diagram for ${currentModelSpec.name} to create...`
                       : `Message Frost AI (${currentModelSpec.name})...`
                   }
-                  className="flex-1 px-3.5 py-2.5 text-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-600/30"
+                  className="flex-1 px-3.5 py-2.5 text-sm bg-white/75 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-700/70 rounded-xl focus:outline-none focus:ring-2 focus:ring-sky-500/30"
                 />
 
                 <button
                   type="submit"
                   disabled={sending}
-                  className="inline-flex items-center gap-1.5 px-4 py-2.5 text-sm font-medium text-white bg-sky-600 hover:bg-sky-700 rounded-lg disabled:opacity-50 whitespace-nowrap shrink-0"
+                  className="inline-flex items-center gap-1.5 px-4 py-2.5 text-sm font-medium text-white bg-sky-600 hover:bg-sky-700 rounded-xl disabled:opacity-50 whitespace-nowrap shrink-0 shadow-sm shadow-sky-600/20"
                 >
                   <Send className="w-4 h-4" />
                   {sending ? 'Thinking...' : 'Send'}
@@ -648,13 +648,13 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           <form
             onSubmit={handleGenerateQuiz}
-            className="lg:col-span-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-5"
+            className="lg:col-span-6 fq-frost rounded-2xl p-6 space-y-5"
           >
             <div>
               <h3 className="text-base font-semibold text-slate-900 dark:text-white">
                 Generate Quiz with Frost AI ({currentModelSpec.name})
               </h3>
-              <p className="text-xs text-slate-500 mt-0.5">
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                 Type a prompt, paste text material, or upload worksheet/textbook images to automatically build structured questions.
               </p>
             </div>
@@ -668,7 +668,7 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
                 value={genPrompt}
                 onChange={(e) => setGenPrompt(e.target.value)}
                 placeholder="e.g. Organic Chemistry functional groups with reaction formulas and explanations"
-                className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+                className="w-full px-3.5 py-2.5 text-sm bg-white/75 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-700/70 rounded-xl focus:outline-none focus:ring-2 focus:ring-sky-500/30"
               />
             </div>
 
@@ -681,7 +681,7 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
                 value={genSourceText}
                 onChange={(e) => setGenSourceText(e.target.value)}
                 placeholder="Paste lecture notes, syllabus excerpts, or reading passages here..."
-                className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+                className="w-full px-3.5 py-2.5 text-sm bg-white/75 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-700/70 rounded-xl focus:outline-none focus:ring-2 focus:ring-sky-500/30"
               />
             </div>
 
@@ -690,7 +690,7 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
                 <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
                   Images to Questions (Upload Textbook Pages, Diagrams, Notes)
                 </label>
-                <label className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-sky-700 dark:text-sky-300 bg-sky-50 dark:bg-sky-950/50 rounded-lg cursor-pointer">
+                <label className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-sky-700 dark:text-sky-300 bg-sky-500/10 hover:bg-sky-500/15 border border-sky-500/20 rounded-xl cursor-pointer transition-colors">
                   <ImagePlus className="w-3.5 h-3.5" />
                   Upload Images
                   <input
@@ -710,7 +710,7 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
                         src={img}
                         alt="Quiz source"
                         referrerPolicy="no-referrer"
-                        className="h-20 w-20 object-cover rounded-lg border border-slate-200 dark:border-slate-700"
+                        className="h-20 w-20 object-cover rounded-xl border border-slate-200/80 dark:border-slate-700"
                       />
                       <button
                         type="button"
@@ -736,7 +736,7 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
                   max={25}
                   value={genCount}
                   onChange={(e) => setGenCount(Number(e.target.value) || 5)}
-                  className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+                  className="w-full px-3 py-2 text-sm font-mono bg-white/75 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-700/70 rounded-xl"
                 />
               </div>
               <div className="space-y-1">
@@ -746,7 +746,7 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
                 <select
                   value={genDifficulty}
                   onChange={(e) => setGenDifficulty(e.target.value as any)}
-                  className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+                  className="w-full px-3 py-2 text-sm bg-white/75 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-700/70 rounded-xl"
                 >
                   <option value="mixed">Mixed</option>
                   <option value="easy">Easy</option>
@@ -764,7 +764,7 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
                   min={0.25}
                   value={genPoints}
                   onChange={(e) => setGenPoints(parseFloat(e.target.value) || 2)}
-                  className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+                  className="w-full px-3 py-2 text-sm font-mono bg-white/75 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-700/70 rounded-xl"
                 />
               </div>
             </div>
@@ -773,7 +773,7 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
               <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
                 Target Question Types ({genTypes.length} selected)
               </label>
-              <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto p-2.5 rounded-lg border border-slate-200 dark:border-slate-800">
+              <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto p-2.5 rounded-xl border border-slate-200/70 dark:border-slate-800/70 bg-white/40 dark:bg-slate-950/40">
                 {QUESTION_TYPES.map((t) => {
                   const selected = genTypes.includes(t.id);
                   return (
@@ -781,10 +781,10 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
                       key={t.id}
                       type="button"
                       onClick={() => toggleGenType(t.id)}
-                      className={`px-2.5 py-1 text-xs rounded-md border transition-colors ${
+                      className={`px-2.5 py-1 text-xs rounded-lg border transition-colors ${
                         selected
                           ? 'bg-sky-600 text-white border-sky-600'
-                          : 'bg-white dark:bg-slate-950 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-slate-400'
+                          : 'bg-white/75 dark:bg-slate-900/70 text-slate-600 dark:text-slate-300 border-slate-200/80 dark:border-slate-700/70 hover:border-slate-400'
                       }`}
                     >
                       {t.label}
@@ -795,7 +795,7 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
             </div>
 
             {genError && (
-              <div className="p-3 text-xs text-red-700 bg-red-50 dark:bg-red-950/40 dark:text-red-300 border border-red-200 dark:border-red-900 rounded-lg">
+              <div className="p-3 text-xs text-red-700 bg-red-50/90 dark:bg-red-950/40 dark:text-red-300 border border-red-200 dark:border-red-900 rounded-xl">
                 {genError}
               </div>
             )}
@@ -803,7 +803,7 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
             <button
               type="submit"
               disabled={generatingQuiz}
-              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-sky-600 hover:bg-sky-700 rounded-lg disabled:opacity-50"
+              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-sky-600 hover:bg-sky-700 rounded-xl disabled:opacity-50 shadow-sm shadow-sky-600/20"
             >
               <Sparkles className="w-4 h-4" />
               {generatingQuiz ? 'Frost AI is generating questions...' : 'Generate Quiz Questions'}
@@ -811,10 +811,10 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
           </form>
 
           {/* Preview Generated Questions */}
-          <div className="lg:col-span-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
+          <div className="lg:col-span-6 fq-frost rounded-2xl p-6 space-y-4">
             {!generatedDraft ? (
-              <div className="py-16 text-center space-y-2 text-slate-500">
-                <FileQuestion className="w-8 h-8 mx-auto text-slate-300 dark:text-slate-700" />
+              <div className="py-16 text-center space-y-2 text-slate-500 dark:text-slate-400">
+                <FileQuestion className="w-8 h-8 mx-auto text-slate-300 dark:text-slate-600" />
                 <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
                   Generated questions preview will appear here
                 </p>
@@ -824,12 +824,12 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
               </div>
             ) : (
               <>
-                <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
+                <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200/60 dark:border-slate-800/70">
                   <div>
                     <h4 className="text-base font-semibold text-slate-900 dark:text-white">
                       {generatedDraft.title}
                     </h4>
-                    <p className="text-xs text-slate-500">
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
                       {generatedDraft.questions.length} generated questions ready to import
                     </p>
                   </div>
@@ -845,7 +845,7 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
                             false
                           )
                         }
-                        className="px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800"
+                        className="fq-frost-soft px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 rounded-xl hover:bg-white/80 dark:hover:bg-slate-800/70 whitespace-nowrap"
                       >
                         Append to Current Quiz
                       </button>
@@ -860,7 +860,7 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
                           true
                         )
                       }
-                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-sky-600 hover:bg-sky-700 rounded-lg"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-sky-600 hover:bg-sky-700 rounded-xl whitespace-nowrap"
                     >
                       <CheckCircle2 className="w-3.5 h-3.5" />
                       Create New Quiz
@@ -872,9 +872,9 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
                   {generatedDraft.questions.map((q, i) => (
                     <div
                       key={q.id}
-                      className="p-4 rounded-lg border border-slate-200 dark:border-slate-800 space-y-2"
+                      className="fq-frost-soft p-4 rounded-xl space-y-2"
                     >
-                      <div className="flex items-center justify-between text-xs text-slate-500">
+                      <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
                         <span className="font-mono font-semibold text-slate-800 dark:text-slate-200">
                           Q{i + 1} · {q.type.replace(/_/g, ' ')}
                         </span>
