@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { auth } from '../firebase';
 import {
   FrostChatThread,
   FrostMessage,
@@ -21,10 +22,12 @@ import {
   CheckCircle2,
   Snowflake,
   Wand2,
+  Infinity as InfinityIcon,
 } from 'lucide-react';
 
 interface FrostAIViewProps {
   userId: string;
+  isAdmin?: boolean;
   threads: FrostChatThread[];
   activeThreadId: string | null;
   onSelectThread: (id: string) => void;
@@ -72,15 +75,25 @@ const FROST_MODEL_CARDS: {
 
 const DEFAULT_FROST_USAGE: Record<
   string,
-  { usedToday: number; dailyLimit: number; canGenerateImages: boolean }
+  { usedToday: number; dailyLimit: number; canGenerateImages: boolean; unlimited?: boolean }
 > = {
-  'glace-1.0': { usedToday: 0, dailyLimit: 25, canGenerateImages: true },
-  'sub-zero-0.5': { usedToday: 0, dailyLimit: 0, canGenerateImages: false },
-  'frost-1.5': { usedToday: 0, dailyLimit: 12, canGenerateImages: true },
+  'glace-1.0': { usedToday: 0, dailyLimit: 25, canGenerateImages: true, unlimited: false },
+  'sub-zero-0.5': { usedToday: 0, dailyLimit: 0, canGenerateImages: false, unlimited: false },
+  'frost-1.5': { usedToday: 0, dailyLimit: 12, canGenerateImages: true, unlimited: false },
 };
+
+async function getAuthHeaders(): Promise<Record<string, string>> {
+  try {
+    const token = await auth.currentUser?.getIdToken();
+    return token ? { Authorization: `Bearer ${token}` } : {};
+  } catch {
+    return {};
+  }
+}
 
 export const FrostAIView: React.FC<FrostAIViewProps> = ({
   userId,
+  isAdmin = false,
   threads,
   activeThreadId,
   onSelectThread,
@@ -93,7 +106,7 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
   const [mode, setMode] = useState<'chat' | 'quiz_generator'>('chat');
   const [selectedModel, setSelectedModel] = useState<FrostModelId>('glace-1.0');
   const [usage, setUsage] = useState<
-    Record<string, { usedToday: number; dailyLimit: number; canGenerateImages: boolean }>
+    Record<string, { usedToday: number; dailyLimit: number; canGenerateImages: boolean; unlimited?: boolean }>
   >(DEFAULT_FROST_USAGE);
 
   // Chat state
@@ -150,13 +163,16 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
       }
     } catch {}
 
-    fetch(`/api/frost/usage?userId=${encodeURIComponent(userId)}`)
-      .then(async (r) => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const authHeaders = await getAuthHeaders();
+        const r = await fetch(`/api/frost/usage?userId=${encodeURIComponent(userId)}`, {
+          headers: authHeaders,
+        });
         const text = await r.text();
-        return text ? JSON.parse(text) : {};
-      })
-      .then((d) => {
-        if (d?.models) {
+        const d = text ? JSON.parse(text) : {};
+        if (!cancelled && d?.models) {
           setUsage((prev) => ({
             'glace-1.0': {
               ...(d.models['glace-1.0'] || prev['glace-1.0'] || DEFAULT_FROST_USAGE['glace-1.0']),
@@ -169,9 +185,13 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
             },
           }));
         }
-      })
-      .catch(() => {});
-  }, [userId]);
+      } catch {}
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [userId, isAdmin]);
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -235,9 +255,10 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
       setPromptInput('');
       setChatImages([]);
 
+      const authHeaders = await getAuthHeaders();
       const res = await fetch('/api/frost/chat', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({
           modelId: selectedModel,
           prompt: sentPrompt,
@@ -317,9 +338,10 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
     setGenError(null);
     setGeneratingQuiz(true);
     try {
+      const authHeaders = await getAuthHeaders();
       const res = await fetch('/api/frost/generate-quiz', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({
           modelId: selectedModel,
           prompt: genPrompt,
@@ -408,7 +430,15 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
               <Snowflake className="w-5 h-5" />
             </div>
             <div>
-              <h2 className="text-lg font-semibold text-slate-900 dark:text-white">Frost AI Studio</h2>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-lg font-semibold text-slate-900 dark:text-white">Frost AI Studio</h2>
+                {isAdmin && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-mono font-semibold rounded-md bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25">
+                    <InfinityIcon className="w-3 h-3" />
+                    Admin Unlimited
+                  </span>
+                )}
+              </div>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 Daily life assistant with chat history, image creation, images-to-questions, and text-to-questions
               </p>
@@ -448,13 +478,15 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
           {FROST_MODEL_CARDS.map((m) => {
             const active = selectedModel === m.id;
             const modelUse = usage[m.id];
+            const modelUnlimited = isAdmin || Boolean(modelUse?.unlimited) || modelUse?.dailyLimit === -1;
+            const canCreateForCard = m.canCreateImages || modelUnlimited;
             return (
               <button
                 key={m.id}
                 type="button"
                 onClick={() => {
                   setSelectedModel(m.id);
-                  if (!m.canCreateImages) setCreateImageToggle(false);
+                  if (!canCreateForCard) setCreateImageToggle(false);
                 }}
                 className={`text-left p-3.5 rounded-xl border transition-colors space-y-1 ${
                   active
@@ -464,14 +496,26 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-sm font-semibold text-slate-900 dark:text-white">{m.name}</span>
-                  {m.canCreateImages && modelUse && (
-                    <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                      {modelUse.usedToday}/{modelUse.dailyLimit} imgs
+                  {modelUnlimited ? (
+                    <span className="inline-flex items-center gap-1 text-[11px] font-mono font-semibold text-emerald-600 dark:text-emerald-400">
+                      <InfinityIcon className="w-3 h-3" />
+                      Unlimited
                     </span>
+                  ) : (
+                    m.canCreateImages &&
+                    modelUse && (
+                      <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                        {modelUse.usedToday}/{modelUse.dailyLimit} imgs
+                      </span>
+                    )
                   )}
                 </div>
                 <p className="text-xs text-slate-600 dark:text-slate-300">{m.summary}</p>
-                <p className="text-[11px] text-slate-400">{m.capabilities}</p>
+                <p className="text-[11px] text-slate-400">
+                  {modelUnlimited
+                    ? 'Unlimited chat · Unlimited image creation · Max quiz gen'
+                    : m.capabilities}
+                </p>
               </button>
             );
           })}
@@ -677,7 +721,7 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
                   />
                 </label>
 
-                {currentModelSpec.canCreateImages && (
+                {(currentModelSpec.canCreateImages || isAdmin || currentUsage?.unlimited) && (
                   <button
                     type="button"
                     onClick={() => setCreateImageToggle(!createImageToggle)}
@@ -689,10 +733,14 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
                   >
                     <Wand2 className="w-3.5 h-3.5" />
                     Create Image
-                    {currentUsage && (
-                      <span className="font-mono text-[10px] opacity-80">
-                        ({currentUsage.dailyLimit - currentUsage.usedToday} left)
-                      </span>
+                    {isAdmin || currentUsage?.unlimited || currentUsage?.dailyLimit === -1 ? (
+                      <span className="font-mono text-[10px] opacity-85">(∞)</span>
+                    ) : (
+                      currentUsage && (
+                        <span className="font-mono text-[10px] opacity-80">
+                          ({Math.max(0, currentUsage.dailyLimit - currentUsage.usedToday)} left)
+                        </span>
+                      )
                     )}
                   </button>
                 )}
@@ -813,7 +861,7 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
                 <input
                   type="number"
                   min={1}
-                  max={25}
+                  max={isAdmin ? 50 : 25}
                   value={genCount}
                   onChange={(e) => setGenCount(Number(e.target.value) || 5)}
                   className="w-full px-3 py-2 text-sm font-mono bg-white/75 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-700/70 rounded-xl"

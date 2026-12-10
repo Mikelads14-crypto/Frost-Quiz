@@ -15,6 +15,20 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
+    function isSuperAdminEmail() {
+      return isSignedIn()
+        && request.auth.token.email == 'mikelads14@gmail.com'
+        && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isSuperAdminEmail() || (
+        isSignedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin'
+      );
+    }
+
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
@@ -42,7 +56,7 @@ service cloud.firestore {
     // Entity Validation Blueprints
     function isValidUserProfile(data, userId) {
       return data.keys().hasAll(['uid', 'displayName', 'email', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'displayName', 'email', 'photoURL', 'preferredModel', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'photoURL', 'preferredModel', 'role', 'unlimitedAi', 'createdAt', 'updatedAt'])
         && data.uid == request.auth.uid
         && data.uid == userId
         && isValidId(data.uid)
@@ -50,6 +64,8 @@ service cloud.firestore {
         && isValidNonEmptyString(data.email, 200)
         && (!('photoURL' in data) || isValidString(data.photoURL, 500))
         && (!('preferredModel' in data) || data.preferredModel in ['glace-1.0', 'sub-zero-0.5', 'frost-1.5'])
+        && (!('role' in data) || (data.role in ['user', 'admin'] && (data.role == 'user' || isSuperAdminEmail())))
+        && (!('unlimitedAi' in data) || (data.unlimitedAi is bool && (data.unlimitedAi == false || isSuperAdminEmail())))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -134,11 +150,13 @@ service cloud.firestore {
 
     function isValidFrostChat(data, userId, chatId) {
       return data.keys().hasAll(['id', 'userId', 'title', 'modelId', 'messages', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'userId', 'title', 'modelId', 'messages', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'userId', 'userEmail', 'userDisplayName', 'title', 'modelId', 'messages', 'createdAt', 'updatedAt'])
         && data.id == chatId
         && isValidId(data.id)
         && data.userId == request.auth.uid
         && data.userId == userId
+        && (!('userEmail' in data) || isValidString(data.userEmail, 200))
+        && (!('userDisplayName' in data) || isValidString(data.userDisplayName, 120))
         && isValidNonEmptyString(data.title, 200)
         && data.modelId in ['glace-1.0', 'sub-zero-0.5', 'frost-1.5']
         && data.messages is list
@@ -212,8 +230,8 @@ service cloud.firestore {
 
     // Collection: /users/{userId}
     match /users/{userId} {
-      allow get: if isOwner(userId) && isValidId(userId);
-      allow list: if false;
+      allow get: if (isOwner(userId) || isAdmin()) && isValidId(userId);
+      allow list: if isAdmin();
       allow create: if isOwner(userId)
         && isValidId(userId)
         && isValidUserProfile(incoming(), userId)
@@ -221,17 +239,18 @@ service cloud.firestore {
         && incoming().updatedAt == request.time;
       allow update: if isOwner(userId)
         && isValidId(userId)
+        && resource != null
         && isValidUserProfile(incoming(), userId)
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoURL', 'preferredModel', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoURL', 'preferredModel', 'role', 'unlimitedAi', 'updatedAt']);
       allow delete: if isOwner(userId) && isValidId(userId);
 
       // Subcollection: /users/{userId}/frostChats/{chatId}
       match /frostChats/{chatId} {
-        allow get: if isOwner(userId) && isValidId(userId) && isValidId(chatId);
-        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow get: if (isOwner(userId) || isAdmin()) && isValidId(userId) && isValidId(chatId);
+        allow list: if isAdmin() || (isOwner(userId) && resource.data.userId == request.auth.uid);
         allow create: if isOwner(userId)
           && isValidId(userId)
           && isValidId(chatId)
@@ -241,14 +260,20 @@ service cloud.firestore {
         allow update: if isOwner(userId)
           && isValidId(userId)
           && isValidId(chatId)
+          && resource != null
           && isValidFrostChat(incoming(), userId, chatId)
           && incoming().id == existing().id
           && incoming().userId == existing().userId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'modelId', 'messages', 'updatedAt']);
-        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(chatId);
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'modelId', 'messages', 'userEmail', 'userDisplayName', 'updatedAt']);
+        allow delete: if (isOwner(userId) || isAdmin()) && isValidId(userId) && isValidId(chatId);
       }
+    }
+
+    // Collection Group: Admin read-only visibility across all Frost AI chats in the app
+    match /{path=**}/frostChats/{chatId} {
+      allow get, list: if isAdmin();
     }
 
     // Collection: /quizzes/{quizId}

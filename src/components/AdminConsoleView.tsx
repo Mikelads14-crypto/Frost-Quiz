@@ -1,0 +1,437 @@
+import React, { useMemo, useState } from 'react';
+import { FrostChatThread, FrostModelId, UserProfileRecord } from '../types';
+import {
+  ShieldCheck,
+  Search,
+  MessageSquare,
+  Users,
+  Sparkles,
+  Trash2,
+  Clock,
+  Infinity as InfinityIcon,
+  User as UserIcon,
+} from 'lucide-react';
+
+interface AdminConsoleViewProps {
+  adminEmail: string;
+  allChats: FrostChatThread[];
+  allUsers: UserProfileRecord[];
+  onDeleteAnyChat?: (userId: string, chatId: string) => Promise<void>;
+}
+
+function toMs(val: any): number {
+  if (!val) return 0;
+  if (typeof val === 'string') return new Date(val).getTime() || 0;
+  if (typeof val?.toDate === 'function') return val.toDate().getTime();
+  if (typeof val?.seconds === 'number') return val.seconds * 1000;
+  return 0;
+}
+
+function formatTimeLabel(val: any): string {
+  const ms = toMs(val);
+  if (!ms) return 'Just now';
+  return new Date(ms).toLocaleString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
+  adminEmail,
+  allChats,
+  allUsers,
+  onDeleteAnyChat,
+}) => {
+  const [subTab, setSubTab] = useState<'chats' | 'users'>('chats');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [modelFilter, setModelFilter] = useState<'all' | FrostModelId>('all');
+  const [selectedChatKey, setSelectedChatKey] = useState<string>('');
+
+  const userByUid = useMemo(() => {
+    const map = new Map<string, UserProfileRecord>();
+    allUsers.forEach((u) => map.set(u.uid, u));
+    return map;
+  }, [allUsers]);
+
+  const sortedChats = useMemo(() => {
+    return [...allChats].sort((a, b) => toMs(b.updatedAt || b.createdAt) - toMs(a.updatedAt || a.createdAt));
+  }, [allChats]);
+
+  const filteredChats = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return sortedChats.filter((chat) => {
+      if (modelFilter !== 'all' && chat.modelId !== modelFilter) return false;
+      if (!q) return true;
+      const profile = userByUid.get(chat.userId);
+      const email = (chat.userEmail || profile?.email || '').toLowerCase();
+      const name = (chat.userDisplayName || profile?.displayName || '').toLowerCase();
+      const title = (chat.title || '').toLowerCase();
+      const msgMatch = (chat.messages || []).some((m) =>
+        (m.text || '').toLowerCase().includes(q)
+      );
+      return (
+        email.includes(q) ||
+        name.includes(q) ||
+        chat.userId.toLowerCase().includes(q) ||
+        title.includes(q) ||
+        msgMatch
+      );
+    });
+  }, [sortedChats, modelFilter, searchQuery, userByUid]);
+
+  const activeChat = useMemo(() => {
+    if (filteredChats.length === 0) return null;
+    const found = filteredChats.find((c) => `${c.userId}:${c.id}` === selectedChatKey);
+    return found || filteredChats[0];
+  }, [filteredChats, selectedChatKey]);
+
+  const totalMessages = useMemo(
+    () => allChats.reduce((sum, c) => sum + (c.messages?.length || 0), 0),
+    [allChats]
+  );
+
+  const uniqueChatUsers = useMemo(() => {
+    const set = new Set<string>();
+    allChats.forEach((c) => set.add(c.userId));
+    return set.size;
+  }, [allChats]);
+
+  return (
+    <div className="space-y-6">
+      {/* Admin Header Banner */}
+      <div className="fq-frost rounded-2xl p-6 space-y-5 border border-sky-500/25">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="flex items-center gap-3.5">
+            <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-sky-500 to-cyan-600 text-white shadow-md shadow-sky-500/25 flex items-center justify-center shrink-0">
+              <ShieldCheck className="w-6 h-6" />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-xl font-semibold text-slate-900 dark:text-white">
+                  Admin Control Center
+                </h2>
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-mono font-semibold uppercase tracking-wider rounded-md bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-500/25">
+                  Super Admin
+                </span>
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-mono font-semibold rounded-md bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25">
+                  <InfinityIcon className="w-3.5 h-3.5" />
+                  Unlimited AI Models
+                </span>
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                Signed in as <span className="font-mono text-slate-700 dark:text-slate-200">{adminEmail}</span> &middot; Live app-wide Frost AI chat surveillance &amp; user directory
+              </p>
+            </div>
+          </div>
+
+          <div className="fq-frost-soft inline-flex items-center gap-1 p-1 rounded-xl self-start lg:self-auto">
+            <button
+              type="button"
+              onClick={() => setSubTab('chats')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap ${
+                subTab === 'chats'
+                  ? 'bg-white dark:bg-slate-800/90 text-slate-900 dark:text-white shadow-sm'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <MessageSquare className="w-3.5 h-3.5" />
+              All App Chats ({allChats.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setSubTab('users')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap ${
+                subTab === 'users'
+                  ? 'bg-white dark:bg-slate-800/90 text-slate-900 dark:text-white shadow-sm'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <Users className="w-3.5 h-3.5" />
+              Users ({allUsers.length})
+            </button>
+          </div>
+        </div>
+
+        {/* Summary Metrics */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 pt-2 border-t border-slate-200/60 dark:border-slate-800/70">
+          <div className="fq-frost-soft rounded-xl p-3.5">
+            <div className="text-xs text-slate-500 dark:text-slate-400">Live App Chats</div>
+            <div className="text-2xl font-mono font-semibold tabular-nums text-slate-900 dark:text-white mt-0.5">
+              {allChats.length}
+            </div>
+          </div>
+          <div className="fq-frost-soft rounded-xl p-3.5">
+            <div className="text-xs text-slate-500 dark:text-slate-400">Total Chat Messages</div>
+            <div className="text-2xl font-mono font-semibold tabular-nums text-slate-900 dark:text-white mt-0.5">
+              {totalMessages}
+            </div>
+          </div>
+          <div className="fq-frost-soft rounded-xl p-3.5">
+            <div className="text-xs text-slate-500 dark:text-slate-400">Active Chatting Users</div>
+            <div className="text-2xl font-mono font-semibold tabular-nums text-sky-600 dark:text-sky-400 mt-0.5">
+              {Math.max(uniqueChatUsers, allUsers.length)}
+            </div>
+          </div>
+          <div className="fq-frost-soft rounded-xl p-3.5">
+            <div className="text-xs text-slate-500 dark:text-slate-400">Admin AI Quota</div>
+            <div className="text-base font-semibold text-emerald-600 dark:text-emerald-400 mt-1 flex items-center gap-1.5">
+              <Sparkles className="w-4 h-4" />
+              All 3 Models Unlimited
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {subTab === 'chats' ? (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          {/* Left: Global Chat Stream List */}
+          <div className="lg:col-span-4 fq-frost rounded-2xl overflow-hidden flex flex-col max-h-[680px]">
+            <div className="p-3.5 border-b border-slate-200/60 dark:border-slate-800/70 space-y-2.5">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search user email, name, or message..."
+                  className="w-full pl-8 pr-3 py-1.5 text-xs bg-white/80 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-700/70 rounded-xl focus:outline-none focus:ring-2 focus:ring-sky-500/30"
+                />
+              </div>
+              <div className="flex items-center gap-1.5 overflow-x-auto">
+                {(['all', 'glace-1.0', 'sub-zero-0.5', 'frost-1.5'] as const).map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setModelFilter(m)}
+                    className={`px-2.5 py-1 text-[11px] font-medium rounded-lg whitespace-nowrap transition-colors ${
+                      modelFilter === m
+                        ? 'bg-sky-600 text-white'
+                        : 'bg-white/60 dark:bg-slate-800/60 text-slate-600 dark:text-slate-300 hover:bg-white'
+                    }`}
+                  >
+                    {m === 'all' ? 'All Models' : m}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="divide-y divide-slate-200/50 dark:divide-slate-800/60 overflow-y-auto flex-1">
+              {filteredChats.length === 0 ? (
+                <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400">
+                  No chats match the current filter.
+                </div>
+              ) : (
+                filteredChats.map((c) => {
+                  const key = `${c.userId}:${c.id}`;
+                  const active = activeChat && `${activeChat.userId}:${activeChat.id}` === key;
+                  const profile = userByUid.get(c.userId);
+                  const ownerLabel =
+                    c.userDisplayName || profile?.displayName || c.userEmail || profile?.email || c.userId;
+                  const ownerEmail = c.userEmail || profile?.email || c.userId;
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setSelectedChatKey(key)}
+                      className={`w-full text-left p-3.5 transition-colors space-y-1 ${
+                        active
+                          ? 'bg-sky-500/10 dark:bg-sky-500/15'
+                          : 'hover:bg-white/60 dark:hover:bg-slate-800/45'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                          {c.title || 'Untitled Conversation'}
+                        </span>
+                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-sky-500/10 text-sky-700 dark:text-sky-300 shrink-0">
+                          {c.modelId}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-slate-600 dark:text-slate-300 truncate flex items-center gap-1">
+                        <UserIcon className="w-3 h-3 shrink-0 text-slate-400" />
+                        <span className="font-medium truncate">{ownerLabel}</span>
+                        {ownerEmail && ownerEmail !== ownerLabel && (
+                          <span className="text-slate-400 truncate">({ownerEmail})</span>
+                        )}
+                      </div>
+                      <div className="flex items-center justify-between text-[10px] text-slate-400 font-mono">
+                        <span>{c.messages?.length || 0} messages</span>
+                        <span>{formatTimeLabel(c.updatedAt || c.createdAt)}</span>
+                      </div>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </div>
+
+          {/* Right: Live Transcript Inspector */}
+          <div className="lg:col-span-8 fq-frost rounded-2xl flex flex-col h-[680px] overflow-hidden">
+            {!activeChat ? (
+              <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-2 text-slate-500 dark:text-slate-400">
+                <MessageSquare className="w-8 h-8 opacity-40" />
+                <div className="text-sm font-medium text-slate-700 dark:text-slate-200">
+                  Select any conversation to inspect live messages
+                </div>
+                <p className="text-xs max-w-sm">
+                  Every Frost AI conversation across all users in the app syncs here in real time.
+                </p>
+              </div>
+            ) : (
+              <>
+                <div className="px-5 py-4 border-b border-slate-200/60 dark:border-slate-800/70 flex flex-wrap items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <h3 className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                      {activeChat.title}
+                    </h3>
+                    <div className="text-xs text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-2 mt-0.5">
+                      <span className="font-medium text-slate-700 dark:text-slate-200">
+                        {activeChat.userDisplayName ||
+                          userByUid.get(activeChat.userId)?.displayName ||
+                          'User'}
+                      </span>
+                      <span>
+                        ({activeChat.userEmail || userByUid.get(activeChat.userId)?.email || activeChat.userId})
+                      </span>
+                      <span aria-hidden="true">&middot;</span>
+                      <span className="font-mono text-[11px]">{activeChat.modelId}</span>
+                      <span aria-hidden="true">&middot;</span>
+                      <span className="inline-flex items-center gap-1 font-mono text-[11px]">
+                        <Clock className="w-3 h-3" />
+                        {formatTimeLabel(activeChat.updatedAt || activeChat.createdAt)}
+                      </span>
+                    </div>
+                  </div>
+                  {onDeleteAnyChat && (
+                    <button
+                      type="button"
+                      onClick={() => onDeleteAnyChat(activeChat.userId, activeChat.id)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-red-700 dark:text-red-400 bg-red-500/10 hover:bg-red-500/20 rounded-xl transition-colors shrink-0"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      Remove Thread
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex-1 overflow-y-auto p-5 space-y-4">
+                  {(activeChat.messages || []).length === 0 ? (
+                    <div className="text-center text-xs text-slate-400 py-12">
+                      This thread has no messages yet.
+                    </div>
+                  ) : (
+                    activeChat.messages.map((m) => (
+                      <div
+                        key={m.id}
+                        className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}
+                      >
+                        <div
+                          className={`max-w-[84%] rounded-2xl px-4 py-3 space-y-2 text-sm leading-relaxed ${
+                            m.role === 'user'
+                              ? 'bg-sky-600 text-white shadow-sm'
+                              : 'fq-frost-soft text-slate-800 dark:text-slate-100'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-3 text-[11px] opacity-80">
+                            <span>
+                              {m.role === 'user'
+                                ? activeChat.userEmail ||
+                                  userByUid.get(activeChat.userId)?.email ||
+                                  'User'
+                                : `Frost AI · ${m.modelId}`}
+                            </span>
+                            {m.timestamp && (
+                              <span className="font-mono text-[10px]">
+                                {new Date(m.timestamp).toLocaleTimeString()}
+                              </span>
+                            )}
+                          </div>
+                          {m.generatedImage && (
+                            <img
+                              src={m.generatedImage}
+                              alt="Generated illustration"
+                              referrerPolicy="no-referrer"
+                              className="max-h-60 rounded-lg border border-slate-200/70 bg-white"
+                            />
+                          )}
+                          <div className="whitespace-pre-wrap">{m.text}</div>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      ) : (
+        /* Registered Users Table */
+        <div className="fq-frost rounded-2xl overflow-hidden">
+          <div className="px-5 py-4 border-b border-slate-200/60 dark:border-slate-800/70 flex items-center justify-between">
+            <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+              Registered Accounts ({allUsers.length})
+            </h3>
+            <span className="text-xs text-slate-500 dark:text-slate-400">
+              Admin privileges synced from verified identity
+            </span>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-sm">
+              <thead>
+                <tr className="border-b border-slate-200/60 dark:border-slate-800/70 text-xs text-slate-500 dark:text-slate-400">
+                  <th className="py-3 px-5 font-medium">User</th>
+                  <th className="py-3 px-4 font-medium">Email</th>
+                  <th className="py-3 px-4 font-medium">Role</th>
+                  <th className="py-3 px-4 font-medium">AI Access</th>
+                  <th className="py-3 px-4 font-medium">Chats</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200/50 dark:divide-slate-800/60">
+                {allUsers.map((u) => {
+                  const userChatCount = allChats.filter((c) => c.userId === u.uid).length;
+                  const isUserAdmin =
+                    u.role === 'admin' || u.email?.toLowerCase() === 'mikelads14@gmail.com';
+                  return (
+                    <tr key={u.uid} className="hover:bg-white/40 dark:hover:bg-slate-800/35">
+                      <td className="py-3.5 px-5 font-medium text-slate-900 dark:text-white">
+                        {u.displayName}
+                      </td>
+                      <td className="py-3.5 px-4 text-xs text-slate-600 dark:text-slate-300 font-mono">
+                        {u.email}
+                      </td>
+                      <td className="py-3.5 px-4">
+                        <span
+                          className={`inline-flex items-center px-2 py-0.5 text-[11px] font-mono rounded-md ${
+                            isUserAdmin
+                              ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300 font-semibold'
+                              : 'bg-slate-200/60 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
+                          }`}
+                        >
+                          {isUserAdmin ? 'admin' : 'user'}
+                        </span>
+                      </td>
+                      <td className="py-3.5 px-4 text-xs">
+                        {isUserAdmin || u.unlimitedAi ? (
+                          <span className="text-emerald-600 dark:text-emerald-400 font-medium">
+                            Unlimited All Models
+                          </span>
+                        ) : (
+                          <span className="text-slate-500">Standard Quota</span>
+                        )}
+                      </td>
+                      <td className="py-3.5 px-4 font-mono tabular-nums text-xs text-slate-600 dark:text-slate-300">
+                        {userChatCount}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

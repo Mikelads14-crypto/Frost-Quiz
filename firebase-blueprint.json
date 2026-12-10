@@ -10,6 +10,8 @@
         "email": { "type": "string", "format": "email", "maxLength": 200 },
         "photoURL": { "type": "string", "maxLength": 500 },
         "preferredModel": { "type": "string", "enum": ["glace-1.0", "sub-zero-0.5", "frost-1.5"] },
+        "role": { "type": "string", "enum": ["user", "admin"] },
+        "unlimitedAi": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -72,6 +74,8 @@
       "properties": {
         "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userEmail": { "type": "string", "maxLength": 200 },
+        "userDisplayName": { "type": "string", "maxLength": 120 },
         "title": { "type": "string", "maxLength": 200 },
         "modelId": { "type": "string", "enum": ["glace-1.0", "sub-zero-0.5", "frost-1.5"] },
         "messages": { "type": "array" },

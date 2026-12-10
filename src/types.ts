@@ -416,9 +416,23 @@ export interface FrostMessage {
 export interface FrostChatThread {
   id: string;
   userId: string;
+  userEmail?: string;
+  userDisplayName?: string;
   title: string;
   modelId: FrostModelId;
   messages: FrostMessage[];
+  createdAt: any;
+  updatedAt: any;
+}
+
+export interface UserProfileRecord {
+  uid: string;
+  displayName: string;
+  email: string;
+  photoURL?: string;
+  preferredModel?: FrostModelId;
+  role?: 'user' | 'admin';
+  unlimitedAi?: boolean;
   createdAt: any;
   updatedAt: any;
 }

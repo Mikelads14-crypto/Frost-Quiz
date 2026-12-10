@@ -1,9 +1,11 @@
 import { GoogleGenAI, Type } from '@google/genai';
+import firebaseConfig from '../../firebase-applet-config.json';
 
 interface NetlifyEvent {
   httpMethod?: string;
   path?: string;
   rawUrl?: string;
+  headers?: Record<string, string | undefined>;
   body?: string | null;
   isBase64Encoded?: boolean;
   queryStringParameters?: Record<string, string | undefined>;
@@ -99,6 +101,52 @@ function incrementDailyImageUsage(userKey: string, modelId: string): number {
   return current + 1;
 }
 
+const ADMIN_EMAILS = new Set(['mikelads14@gmail.com']);
+const verifiedTokenCache = new Map<string, { email: string; uid: string; isAdmin: boolean; exp: number }>();
+
+async function resolveCallerIdentity(headers?: Record<string, string | undefined>): Promise<{ uid: string; email: string; isAdmin: boolean } | null> {
+  const authHeader = headers?.authorization || headers?.Authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
+  const idToken = authHeader.slice(7).trim();
+  if (!idToken || idToken.length > 4096) return null;
+
+  const cached = verifiedTokenCache.get(idToken);
+  if (cached && cached.exp > Date.now()) {
+    return { uid: cached.uid, email: cached.email, isAdmin: cached.isAdmin };
+  }
+
+  try {
+    const apiKey = firebaseConfig?.apiKey;
+    if (!apiKey) return null;
+    const resp = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken }),
+      }
+    );
+    if (!resp.ok) return null;
+    const payload = (await resp.json()) as {
+      users?: Array<{ localId?: string; email?: string; emailVerified?: boolean }>;
+    };
+    const u = payload?.users?.[0];
+    if (!u || !u.email) return null;
+    const email = u.email.toLowerCase();
+    const isAdmin = Boolean(u.emailVerified && ADMIN_EMAILS.has(email));
+    if (verifiedTokenCache.size > 500) verifiedTokenCache.clear();
+    verifiedTokenCache.set(idToken, {
+      uid: u.localId || '',
+      email,
+      isAdmin,
+      exp: Date.now() + 5 * 60_000,
+    });
+    return { uid: u.localId || '', email, isAdmin };
+  } catch {
+    return null;
+  }
+}
+
 function parseDataUrl(dataUrl: string): { mimeType: string; data: string } | null {
   const match = dataUrl.match(/^data:([^;]+);base64,(.+)$/);
   if (!match) return null;
@@ -171,23 +219,30 @@ export async function handler(event: NetlifyEvent): Promise<NetlifyResponse> {
 
   // 2. Frost AI Daily Image Usage
   if (method === 'GET' && route === '/frost/usage') {
-    const userKey = String(event.queryStringParameters?.userId || 'guest');
+    const identity = await resolveCallerIdentity(event.headers);
+    const isUnlimited = Boolean(identity?.isAdmin);
+    const userKey = identity?.uid || String(event.queryStringParameters?.userId || 'guest');
     return json(200, {
+      isAdmin: isUnlimited,
+      isUnlimited,
       models: {
         'glace-1.0': {
           usedToday: getDailyImageUsage(userKey, 'glace-1.0'),
-          dailyLimit: FROST_MODELS['glace-1.0'].dailyImageLimit,
+          dailyLimit: isUnlimited ? -1 : FROST_MODELS['glace-1.0'].dailyImageLimit,
           canGenerateImages: true,
+          unlimited: isUnlimited,
         },
         'sub-zero-0.5': {
-          usedToday: 0,
-          dailyLimit: 0,
-          canGenerateImages: false,
+          usedToday: isUnlimited ? getDailyImageUsage(userKey, 'sub-zero-0.5') : 0,
+          dailyLimit: isUnlimited ? -1 : 0,
+          canGenerateImages: isUnlimited,
+          unlimited: isUnlimited,
         },
         'frost-1.5': {
           usedToday: getDailyImageUsage(userKey, 'frost-1.5'),
-          dailyLimit: FROST_MODELS['frost-1.5'].dailyImageLimit,
+          dailyLimit: isUnlimited ? -1 : FROST_MODELS['frost-1.5'].dailyImageLimit,
           canGenerateImages: true,
+          unlimited: isUnlimited,
         },
       },
     });
@@ -196,6 +251,8 @@ export async function handler(event: NetlifyEvent): Promise<NetlifyResponse> {
   // 3. Frost AI Chat & Illustration Generator
   if (method === 'POST' && route === '/frost/chat') {
     try {
+      const identity = await resolveCallerIdentity(event.headers);
+      const isUnlimited = Boolean(identity?.isAdmin);
       const body = parseJsonBody(event);
       const {
         modelId = 'glace-1.0',
@@ -206,6 +263,7 @@ export async function handler(event: NetlifyEvent): Promise<NetlifyResponse> {
         userId = 'guest',
       } = body;
 
+      const effectiveUserId = identity?.uid || userId;
       const modelSpec = FROST_MODELS[modelId] || FROST_MODELS['glace-1.0'];
       const ai = getAiClient();
 
@@ -216,14 +274,14 @@ export async function handler(event: NetlifyEvent): Promise<NetlifyResponse> {
         );
 
       if (wantsImage) {
-        if (!modelSpec.canGenerateImages) {
+        if (!modelSpec.canGenerateImages && !isUnlimited) {
           return json(200, {
             text: `${modelSpec.name} focuses on fast daily tasks and text analysis and does not support image creation. Switch to **Glace 1.0** or **Frost 1.5** in the model selector above to create images.`,
             modelId,
           });
         }
-        const used = getDailyImageUsage(userId, modelId);
-        if (used >= modelSpec.dailyImageLimit) {
+        const used = getDailyImageUsage(effectiveUserId, modelId);
+        if (!isUnlimited && used >= modelSpec.dailyImageLimit) {
           return json(200, {
             text: `You have reached today's image generation limit for ${modelSpec.name} (${modelSpec.dailyImageLimit}/${modelSpec.dailyImageLimit} images today). Switch models or try again tomorrow, or continue using ${modelSpec.name} for text, quiz generation, and daily tasks.`,
             modelId,
@@ -248,14 +306,20 @@ Requirements:
 
         const cleanedSvg = sanitizeSvg(svgResp.text || '');
         if (cleanedSvg) {
-          const newCount = incrementDailyImageUsage(userId, modelId);
+          const newCount = incrementDailyImageUsage(effectiveUserId, modelId);
           const svgBase64 = utf8ToBase64(cleanedSvg);
           const generatedImage = `data:image/svg+xml;base64,${svgBase64}`;
           return json(200, {
-            text: `Created illustration using **${modelSpec.name}** (${newCount}/${modelSpec.dailyImageLimit} daily image quota used). You can download it or insert it directly into any quiz question.`,
+            text: isUnlimited
+              ? `Created illustration using **${modelSpec.name}** (Admin Unlimited AI). You can download it or insert it directly into any quiz question.`
+              : `Created illustration using **${modelSpec.name}** (${newCount}/${modelSpec.dailyImageLimit} daily image quota used). You can download it or insert it directly into any quiz question.`,
             generatedImage,
             modelId,
-            usage: { usedToday: newCount, dailyLimit: modelSpec.dailyImageLimit },
+            usage: {
+              usedToday: newCount,
+              dailyLimit: isUnlimited ? -1 : modelSpec.dailyImageLimit,
+              unlimited: isUnlimited,
+            },
           });
         }
       }
@@ -302,6 +366,8 @@ Requirements:
   // 4. Frost AI Quiz Generator
   if (method === 'POST' && route === '/frost/generate-quiz') {
     try {
+      const identity = await resolveCallerIdentity(event.headers);
+      const isUnlimited = Boolean(identity?.isAdmin);
       const body = parseJsonBody(event);
       const {
         modelId = 'frost-1.5',
@@ -316,7 +382,8 @@ Requirements:
 
       const modelSpec = FROST_MODELS[modelId] || FROST_MODELS['frost-1.5'];
       const ai = getAiClient();
-      const clampedCount = Math.min(Math.max(Number(questionCount) || 5, 1), 25);
+      const maxQuestions = isUnlimited ? 50 : 25;
+      const clampedCount = Math.min(Math.max(Number(questionCount) || 5, 1), maxQuestions);
       const allowedTypes =
         Array.isArray(questionTypes) && questionTypes.length > 0
           ? questionTypes

@@ -6,6 +6,7 @@ import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import { WebSocketServer, WebSocket } from 'ws';
 import { GoogleGenAI, Type } from '@google/genai';
+import firebaseConfig from './firebase-applet-config.json';
 
 dotenv.config();
 
@@ -86,6 +87,51 @@ function incrementDailyImageUsage(userKey: string, modelId: string) {
   const current = getDailyImageUsage(userKey, modelId);
   imageUsageCounter.set(key, { date: today, count: current + 1 });
   return current + 1;
+}
+
+const ADMIN_EMAILS = new Set(['mikelads14@gmail.com']);
+const verifiedTokenCache = new Map<string, { email: string; uid: string; isAdmin: boolean; exp: number }>();
+
+async function resolveCallerIdentity(authHeader?: string): Promise<{ uid: string; email: string; isAdmin: boolean } | null> {
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
+  const idToken = authHeader.slice(7).trim();
+  if (!idToken || idToken.length > 4096) return null;
+
+  const cached = verifiedTokenCache.get(idToken);
+  if (cached && cached.exp > Date.now()) {
+    return { uid: cached.uid, email: cached.email, isAdmin: cached.isAdmin };
+  }
+
+  try {
+    const apiKey = firebaseConfig?.apiKey;
+    if (!apiKey) return null;
+    const resp = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken }),
+      }
+    );
+    if (!resp.ok) return null;
+    const payload = (await resp.json()) as {
+      users?: Array<{ localId?: string; email?: string; emailVerified?: boolean }>;
+    };
+    const u = payload?.users?.[0];
+    if (!u || !u.email) return null;
+    const email = u.email.toLowerCase();
+    const isAdmin = Boolean(u.emailVerified && ADMIN_EMAILS.has(email));
+    if (verifiedTokenCache.size > 500) verifiedTokenCache.clear();
+    verifiedTokenCache.set(idToken, {
+      uid: u.localId || '',
+      email,
+      isAdmin,
+      exp: Date.now() + 5 * 60_000,
+    });
+    return { uid: u.localId || '', email, isAdmin };
+  } catch {
+    return null;
+  }
 }
 
 // Public quiz link registry so shortened/lengthened links work from any browser
@@ -323,24 +369,31 @@ async function startServer() {
   // -------------------------------------------------------------------------
   // 3. Frost AI Endpoints (Glace 1.0, Sub Zero 0.5, Frost 1.5)
   // -------------------------------------------------------------------------
-  app.get('/api/frost/usage', (req, res) => {
-    const userKey = String(req.query.userId || 'guest');
+  app.get('/api/frost/usage', async (req, res) => {
+    const identity = await resolveCallerIdentity(req.headers.authorization);
+    const isUnlimited = Boolean(identity?.isAdmin);
+    const userKey = identity?.uid || String(req.query.userId || 'guest');
     res.json({
+      isAdmin: isUnlimited,
+      isUnlimited,
       models: {
         'glace-1.0': {
           usedToday: getDailyImageUsage(userKey, 'glace-1.0'),
-          dailyLimit: FROST_MODELS['glace-1.0'].dailyImageLimit,
+          dailyLimit: isUnlimited ? -1 : FROST_MODELS['glace-1.0'].dailyImageLimit,
           canGenerateImages: true,
+          unlimited: isUnlimited,
         },
         'sub-zero-0.5': {
-          usedToday: 0,
-          dailyLimit: 0,
-          canGenerateImages: false,
+          usedToday: isUnlimited ? getDailyImageUsage(userKey, 'sub-zero-0.5') : 0,
+          dailyLimit: isUnlimited ? -1 : 0,
+          canGenerateImages: isUnlimited,
+          unlimited: isUnlimited,
         },
         'frost-1.5': {
           usedToday: getDailyImageUsage(userKey, 'frost-1.5'),
-          dailyLimit: FROST_MODELS['frost-1.5'].dailyImageLimit,
+          dailyLimit: isUnlimited ? -1 : FROST_MODELS['frost-1.5'].dailyImageLimit,
           canGenerateImages: true,
+          unlimited: isUnlimited,
         },
       },
     });
@@ -348,6 +401,8 @@ async function startServer() {
 
   app.post('/api/frost/chat', async (req, res) => {
     try {
+      const identity = await resolveCallerIdentity(req.headers.authorization);
+      const isUnlimited = Boolean(identity?.isAdmin);
       const {
         modelId = 'glace-1.0',
         prompt = '',
@@ -357,6 +412,7 @@ async function startServer() {
         userId = 'guest',
       } = req.body || {};
 
+      const effectiveUserId = identity?.uid || userId;
       const modelSpec = FROST_MODELS[modelId] || FROST_MODELS['glace-1.0'];
       const ai = getAiClient();
 
@@ -368,15 +424,15 @@ async function startServer() {
         );
 
       if (wantsImage) {
-        if (!modelSpec.canGenerateImages) {
+        if (!modelSpec.canGenerateImages && !isUnlimited) {
           res.json({
             text: `${modelSpec.name} focuses on fast daily tasks and text analysis and does not support image creation. Switch to **Glace 1.0** or **Frost 1.5** in the model selector above to create images.`,
             modelId,
           });
           return;
         }
-        const used = getDailyImageUsage(userId, modelId);
-        if (used >= modelSpec.dailyImageLimit) {
+        const used = getDailyImageUsage(effectiveUserId, modelId);
+        if (!isUnlimited && used >= modelSpec.dailyImageLimit) {
           res.json({
             text: `You have reached today's image generation limit for ${modelSpec.name} (${modelSpec.dailyImageLimit}/${modelSpec.dailyImageLimit} images today). Switch models or try again tomorrow, or continue using ${modelSpec.name} for text, quiz generation, and daily tasks.`,
             modelId,
@@ -402,14 +458,20 @@ Requirements:
 
         const cleanedSvg = sanitizeSvg(svgResp.text || '');
         if (cleanedSvg) {
-          const newCount = incrementDailyImageUsage(userId, modelId);
+          const newCount = incrementDailyImageUsage(effectiveUserId, modelId);
           const svgBase64 = Buffer.from(cleanedSvg, 'utf-8').toString('base64');
           const generatedImage = `data:image/svg+xml;base64,${svgBase64}`;
           res.json({
-            text: `Created illustration using **${modelSpec.name}** (${newCount}/${modelSpec.dailyImageLimit} daily image quota used). You can download it or insert it directly into any quiz question.`,
+            text: isUnlimited
+              ? `Created illustration using **${modelSpec.name}** (Admin Unlimited AI). You can download it or insert it directly into any quiz question.`
+              : `Created illustration using **${modelSpec.name}** (${newCount}/${modelSpec.dailyImageLimit} daily image quota used). You can download it or insert it directly into any quiz question.`,
             generatedImage,
             modelId,
-            usage: { usedToday: newCount, dailyLimit: modelSpec.dailyImageLimit },
+            usage: {
+              usedToday: newCount,
+              dailyLimit: isUnlimited ? -1 : modelSpec.dailyImageLimit,
+              unlimited: isUnlimited,
+            },
           });
           return;
         }
@@ -459,6 +521,8 @@ Requirements:
   // Images-to-Questions & Text-to-Questions structured Quiz Generator
   app.post('/api/frost/generate-quiz', async (req, res) => {
     try {
+      const identity = await resolveCallerIdentity(req.headers.authorization);
+      const isUnlimited = Boolean(identity?.isAdmin);
       const {
         modelId = 'frost-1.5',
         prompt = '',
@@ -472,7 +536,8 @@ Requirements:
 
       const modelSpec = FROST_MODELS[modelId] || FROST_MODELS['frost-1.5'];
       const ai = getAiClient();
-      const clampedCount = Math.min(Math.max(Number(questionCount) || 5, 1), 25);
+      const maxQuestions = isUnlimited ? 50 : 25;
+      const clampedCount = Math.min(Math.max(Number(questionCount) || 5, 1), maxQuestions);
       const allowedTypes = Array.isArray(questionTypes) && questionTypes.length > 0
         ? questionTypes
         : ['multiple_choice'];

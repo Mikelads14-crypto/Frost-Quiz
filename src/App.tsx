@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged, signOut, User } from 'firebase/auth';
 import {
   collection,
+  collectionGroup,
   deleteDoc,
   doc,
   getDoc,
@@ -22,6 +23,7 @@ import {
   QuizDocument,
   QuizQuestion,
   SubmissionDocument,
+  UserProfileRecord,
 } from './types';
 import { DEFAULT_QUIZ_CONFIG } from './data/quizConfigs';
 import { createDefaultQuestion } from './data/questionTypes';
@@ -33,6 +35,7 @@ import { FrostAIView } from './components/FrostAIView';
 import { ExamRunnerView } from './components/ExamRunnerView';
 import { LiveProctoringView } from './components/LiveProctoringView';
 import { AnalyticsView } from './components/AnalyticsView';
+import { AdminConsoleView } from './components/AdminConsoleView';
 import { FrostLogo } from './components/FrostLogo';
 import {
   Snowflake,
@@ -50,9 +53,12 @@ import {
   ExternalLink,
   Trash2,
   Sliders,
+  ShieldCheck,
 } from 'lucide-react';
 
-type WorkspaceTab = 'dashboard' | 'quizzes' | 'builder' | 'frost_ai' | 'proctoring' | 'analytics';
+const ADMIN_EMAIL = 'mikelads14@gmail.com';
+
+type WorkspaceTab = 'dashboard' | 'quizzes' | 'builder' | 'frost_ai' | 'proctoring' | 'analytics' | 'admin';
 
 function getIncomingQuizCodeFromUrl(): string | null {
   const params = new URLSearchParams(window.location.search);
@@ -145,6 +151,12 @@ function FrostQuizApp() {
   const [frostThreads, setFrostThreads] = useState<FrostChatThread[]>([]);
   const [activeFrostThreadId, setActiveFrostThreadId] = useState<string | null>(null);
   const [liveSessions, setLiveSessions] = useState<LiveProctorSession[]>([]);
+  const [adminAllChats, setAdminAllChats] = useState<FrostChatThread[]>([]);
+  const [adminAllUsers, setAdminAllUsers] = useState<UserProfileRecord[]>([]);
+
+  const isAdmin = Boolean(
+    user?.email?.toLowerCase() === ADMIN_EMAIL && user?.emailVerified
+  );
 
   // UI feedback
   const [savingQuiz, setSavingQuiz] = useState(false);
@@ -172,7 +184,10 @@ function FrostQuizApp() {
       setUser(u);
       setAuthReady(true);
       if (u) {
-        // Ensure private user profile doc exists in Firestore
+        const isAdminUser = Boolean(
+          u.email?.toLowerCase() === ADMIN_EMAIL && u.emailVerified
+        );
+        // Ensure private user profile doc exists in Firestore & sync admin privileges
         const profileRef = doc(db, 'users', u.uid);
         try {
           const snap = await getDoc(profileRef);
@@ -186,13 +201,27 @@ function FrostQuizApp() {
               email: safeEmail,
               photoURL: safePhotoUrl,
               preferredModel: 'glace-1.0',
+              role: isAdminUser ? 'admin' : 'user',
+              unlimitedAi: isAdminUser,
               createdAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
             });
+          } else if (isAdminUser) {
+            const existingData = snap.data() || {};
+            if (existingData.role !== 'admin' || existingData.unlimitedAi !== true) {
+              await updateDoc(profileRef, {
+                role: 'admin',
+                unlimitedAi: true,
+                updatedAt: serverTimestamp(),
+              });
+            }
           }
         } catch (err) {
           console.warn('Profile sync notice:', err);
         }
+      } else {
+        setAdminAllChats([]);
+        setAdminAllUsers([]);
       }
     });
     return unsub;
@@ -407,6 +436,50 @@ function FrostQuizApp() {
     loadCreatorWorkspace(user.uid);
   }, [authReady, user, loadCreatorWorkspace]);
 
+  // Admin Real-Time Subscription to ALL app chats and ALL user profiles
+  useEffect(() => {
+    if (!authReady || !user || !isAdmin) {
+      setAdminAllChats([]);
+      setAdminAllUsers([]);
+      return;
+    }
+
+    const chatsQuery = query(collectionGroup(db, 'frostChats'), limit(150));
+    const unsubChats = onSnapshot(
+      chatsQuery,
+      (snapshot) => {
+        const list: FrostChatThread[] = snapshot.docs.map((d) => ({
+          ...(d.data() as FrostChatThread),
+          id: d.id,
+        }));
+        setAdminAllChats(list);
+      },
+      (err) => {
+        console.warn('Admin all-chats listener warning:', err);
+      }
+    );
+
+    const usersQuery = query(collection(db, 'users'), limit(100));
+    const unsubUsers = onSnapshot(
+      usersQuery,
+      (snapshot) => {
+        const usersList: UserProfileRecord[] = snapshot.docs.map((d) => ({
+          ...(d.data() as UserProfileRecord),
+          uid: d.id,
+        }));
+        setAdminAllUsers(usersList);
+      },
+      (err) => {
+        console.warn('Admin users listener warning:', err);
+      }
+    );
+
+    return () => {
+      unsubChats();
+      unsubUsers();
+    };
+  }, [authReady, user, isAdmin]);
+
   // Creator Live Proctoring Real-Time Firestore Subscription (works on Netlify without WebSockets)
   useEffect(() => {
     if (!authReady || !user) return;
@@ -599,9 +672,13 @@ function FrostQuizApp() {
   // Frost AI Chat Persistence
   const handleCreateFrostThread = async (modelId: FrostModelId): Promise<FrostChatThread> => {
     if (!user) throw new Error('Sign in required');
+    const safeEmail = (user.email || '').slice(0, 200);
+    const safeDisplayName = (user.displayName || user.email?.split('@')[0] || 'User').slice(0, 120);
     const thread: FrostChatThread = {
       id: generateSafeId('chat'),
       userId: user.uid,
+      userEmail: safeEmail,
+      userDisplayName: safeDisplayName,
       title: 'New Frost AI Conversation',
       modelId,
       messages: [],
@@ -612,6 +689,8 @@ function FrostQuizApp() {
       await setDoc(doc(db, `users/${user.uid}/frostChats`, thread.id), {
         id: thread.id,
         userId: user.uid,
+        userEmail: safeEmail,
+        userDisplayName: safeDisplayName,
         title: thread.title,
         modelId: thread.modelId,
         messages: [],
@@ -628,6 +707,9 @@ function FrostQuizApp() {
 
   const handleSaveFrostThread = async (thread: FrostChatThread) => {
     if (!user) return;
+    const safeEmail = (user.email || '').slice(0, 200);
+    const safeDisplayName = (user.displayName || user.email?.split('@')[0] || 'User').slice(0, 120);
+    const safeTitle = (thread.title || '').trim().slice(0, 200) || 'Frost AI Conversation';
     // Strip oversized inline images from Firestore history messages to stay well under 1MB limit
     const compactMessages = thread.messages.slice(-40).map((m) => ({
       id: m.id,
@@ -639,14 +721,40 @@ function FrostQuizApp() {
         ? { generatedImage: m.generatedImage }
         : {}),
     }));
+    const chatRef = doc(db, `users/${user.uid}/frostChats`, thread.id);
     try {
-      await updateDoc(doc(db, `users/${user.uid}/frostChats`, thread.id), {
-        title: thread.title.slice(0, 200),
-        modelId: thread.modelId,
-        messages: compactMessages,
-        updatedAt: serverTimestamp(),
-      });
-      setFrostThreads((prev) => prev.map((t) => (t.id === thread.id ? thread : t)));
+      const snap = await getDoc(chatRef);
+      if (!snap.exists()) {
+        await setDoc(chatRef, {
+          id: thread.id,
+          userId: user.uid,
+          userEmail: safeEmail,
+          userDisplayName: safeDisplayName,
+          title: safeTitle,
+          modelId: thread.modelId,
+          messages: compactMessages,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await updateDoc(chatRef, {
+          title: safeTitle,
+          modelId: thread.modelId,
+          messages: compactMessages,
+          userEmail: safeEmail,
+          userDisplayName: safeDisplayName,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      setFrostThreads((prev) =>
+        prev.some((t) => t.id === thread.id)
+          ? prev.map((t) =>
+              t.id === thread.id
+                ? { ...thread, title: safeTitle, userEmail: safeEmail, userDisplayName: safeDisplayName }
+                : t
+            )
+          : [{ ...thread, title: safeTitle, userEmail: safeEmail, userDisplayName: safeDisplayName }, ...prev]
+      );
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `users/${user.uid}/frostChats/${thread.id}`);
     }
@@ -660,6 +768,21 @@ function FrostQuizApp() {
       if (activeFrostThreadId === chatId) setActiveFrostThreadId(null);
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `users/${user.uid}/frostChats/${chatId}`);
+    }
+  };
+
+  const handleAdminDeleteAnyChat = async (targetUserId: string, chatId: string) => {
+    if (!isAdmin) return;
+    try {
+      await deleteDoc(doc(db, `users/${targetUserId}/frostChats`, chatId));
+      setAdminAllChats((prev) => prev.filter((c) => !(c.userId === targetUserId && c.id === chatId)));
+      if (user && targetUserId === user.uid) {
+        setFrostThreads((prev) => prev.filter((t) => t.id !== chatId));
+        if (activeFrostThreadId === chatId) setActiveFrostThreadId(null);
+      }
+      showToast('Chat thread removed.');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `users/${targetUserId}/frostChats/${chatId}`);
     }
   };
 
@@ -812,6 +935,16 @@ function FrostQuizApp() {
       badge: liveSessions.length,
     },
     { id: 'analytics', label: 'Analytics', icon: <BarChart3 className="w-4 h-4" /> },
+    ...(isAdmin
+      ? [
+          {
+            id: 'admin' as WorkspaceTab,
+            label: 'Admin Chats',
+            icon: <ShieldCheck className="w-4 h-4" />,
+            badge: adminAllChats.length,
+          },
+        ]
+      : []),
   ];
 
   const avgScoreAll =
@@ -874,10 +1007,22 @@ function FrostQuizApp() {
 
         <div className="p-4 border-t border-slate-200/60 dark:border-slate-800/70 space-y-3">
           <div className="min-w-0">
-            <div className="text-xs font-semibold text-slate-900 dark:text-white truncate">
-              {user.displayName || 'Creator Account'}
+            <div className="flex items-center gap-1.5">
+              <div className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                {user.displayName || 'Creator Account'}
+              </div>
+              {isAdmin && (
+                <span className="px-1.5 py-0.5 text-[10px] font-mono font-semibold uppercase rounded bg-sky-500/15 text-sky-700 dark:text-sky-300 shrink-0">
+                  Admin
+                </span>
+              )}
             </div>
             <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">{user.email}</div>
+            {isAdmin && (
+              <div className="text-[10px] font-mono text-emerald-600 dark:text-emerald-400 mt-0.5">
+                Unlimited AI Models Active
+              </div>
+            )}
           </div>
           <div className="flex items-center gap-2">
             <button
@@ -1275,6 +1420,7 @@ function FrostQuizApp() {
           {activeTab === 'frost_ai' && (
             <FrostAIView
               userId={user.uid}
+              isAdmin={isAdmin}
               threads={frostThreads}
               activeThreadId={activeFrostThreadId}
               onSelectThread={setActiveFrostThreadId}
@@ -1316,6 +1462,16 @@ function FrostQuizApp() {
               onDeleteQuiz={handleDeleteQuiz}
               onUpdateSubmission={handleUpdateSubmission}
               onDeleteSubmission={handleDeleteSubmission}
+            />
+          )}
+
+          {/* TAB: SUPER ADMIN ALL-CHATS MONITOR */}
+          {activeTab === 'admin' && isAdmin && (
+            <AdminConsoleView
+              adminEmail={user.email || ADMIN_EMAIL}
+              allChats={adminAllChats}
+              allUsers={adminAllUsers}
+              onDeleteAnyChat={handleAdminDeleteAnyChat}
             />
           )}
         </main>
