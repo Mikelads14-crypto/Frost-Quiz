@@ -10,22 +10,33 @@ import {
   Send,
   Ban,
   Clock,
+  Play,
+  CheckCircle,
 } from 'lucide-react';
 
 interface LiveProctoringViewProps {
   sessions: LiveProctorSession[];
   onSendAction: (sessionId: string, action: 'warn' | 'terminate', message?: string) => void;
+  onLaunchTestExam?: () => void;
 }
 
 export const LiveProctoringView: React.FC<LiveProctoringViewProps> = ({
   sessions,
   onSendAction,
+  onLaunchTestExam,
 }) => {
   const [selectedSessionId, setSelectedSessionId] = useState<string>(sessions[0]?.sessionId || '');
   const [warningNote, setWarningNote] = useState('Please keep your eyes on the exam window.');
 
   const activeSession =
     sessions.find((s) => s.sessionId === selectedSessionId) || sessions[0] || null;
+
+  const warningPresets = [
+    'Please keep your face centered in the camera feed.',
+    'Tab switch detected — please return to the exam tab.',
+    'Talking or background noise detected. Please remain quiet.',
+    'Multiple monitors or split window detected.',
+  ];
 
   return (
     <div className="space-y-6">
@@ -38,20 +49,44 @@ export const LiveProctoringView: React.FC<LiveProctoringViewProps> = ({
             Watch examinees in real time — live face camera, screen display, spoken audio transcripts, and tab-switch warnings.
           </p>
         </div>
-        <div className="text-xs font-mono tabular-nums text-slate-600 dark:text-slate-300">
-          {sessions.length} active live session{sessions.length === 1 ? '' : 's'}
+        <div className="flex items-center gap-3">
+          {onLaunchTestExam && (
+            <button
+              type="button"
+              onClick={onLaunchTestExam}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-sky-600 hover:bg-sky-500 rounded-xl shadow-sm transition-all"
+            >
+              <Play className="w-3.5 h-3.5" />
+              Test Proctoring
+            </button>
+          )}
+          <div className="text-xs font-mono tabular-nums text-slate-600 dark:text-slate-300">
+            {sessions.length} active live session{sessions.length === 1 ? '' : 's'}
+          </div>
         </div>
       </div>
 
       {sessions.length === 0 ? (
-        <div className="fq-frost rounded-2xl p-12 text-center space-y-3">
-          <Eye className="w-8 h-8 mx-auto text-slate-300 dark:text-slate-600" />
+        <div className="fq-frost rounded-2xl p-12 text-center space-y-4">
+          <Eye className="w-10 h-10 mx-auto text-sky-500/70" />
           <h3 className="text-base font-semibold text-slate-900 dark:text-white">
             No candidates are currently taking a proctored quiz
           </h3>
           <p className="text-sm text-slate-500 dark:text-slate-400 max-w-md mx-auto">
-            Enable <strong>Live Proctoring</strong> inside a quiz&rsquo;s configuration and share the quiz link. The moment a candidate presses Start, their live face camera, screen feed, audio, and activity will appear here.
+            Live Proctoring is <strong>active by default</strong>. As soon as any examinee begins their exam, their live face camera, screen feed, audio stream, and browser activity will synchronize directly here.
           </p>
+          {onLaunchTestExam && (
+            <div className="pt-2">
+              <button
+                type="button"
+                onClick={onLaunchTestExam}
+                className="inline-flex items-center gap-2 px-5 py-2.5 bg-sky-600 hover:bg-sky-500 text-white text-sm font-semibold rounded-xl shadow-md shadow-sky-600/30 transition-all hover:scale-[1.02]"
+              >
+                <Play className="w-4 h-4" />
+                Launch Test Exam with Live Proctoring
+              </button>
+            </div>
+          )}
         </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
@@ -169,23 +204,42 @@ export const LiveProctoringView: React.FC<LiveProctoringViewProps> = ({
                   </div>
                 </div>
 
-                {/* Live Creator Warning Input */}
-                <div className="flex items-center gap-2 pt-2">
-                  <input
-                    type="text"
-                    value={warningNote}
-                    onChange={(e) => setWarningNote(e.target.value)}
-                    placeholder="Send live warning message to examinee..."
-                    className="flex-1 px-3.5 py-2 text-xs bg-white/75 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-700/70 rounded-xl focus:outline-none focus:ring-2 focus:ring-sky-500/30"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => onSendAction(activeSession.sessionId, 'warn', warningNote)}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-amber-600 hover:bg-amber-700 rounded-xl whitespace-nowrap shrink-0"
-                  >
-                    <Send className="w-3.5 h-3.5" />
-                    Send Live Warning
-                  </button>
+                {/* Live Creator Warning Presets & Input */}
+                <div className="space-y-2 pt-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] text-slate-400 font-medium">Quick Presets:</span>
+                    {warningPresets.map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => {
+                          setWarningNote(preset);
+                          onSendAction(activeSession.sessionId, 'warn', preset);
+                        }}
+                        className="text-[11px] px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-amber-100 dark:hover:bg-amber-950/40 hover:text-amber-800 dark:hover:text-amber-300 transition-colors border border-slate-200/60 dark:border-slate-700/60"
+                      >
+                        {preset}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={warningNote}
+                      onChange={(e) => setWarningNote(e.target.value)}
+                      placeholder="Send custom live warning message to examinee..."
+                      className="flex-1 px-3.5 py-2 text-xs bg-white/75 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-700/70 rounded-xl focus:outline-none focus:ring-2 focus:ring-sky-500/30"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => onSendAction(activeSession.sessionId, 'warn', warningNote)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-amber-600 hover:bg-amber-700 rounded-xl whitespace-nowrap shrink-0"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      Send Warning
+                    </button>
+                  </div>
                 </div>
               </div>
 

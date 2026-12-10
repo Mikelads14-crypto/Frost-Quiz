@@ -33,6 +33,7 @@ import { FrostAIView } from './components/FrostAIView';
 import { ExamRunnerView } from './components/ExamRunnerView';
 import { LiveProctoringView } from './components/LiveProctoringView';
 import { AnalyticsView } from './components/AnalyticsView';
+import { FrostLogo } from './components/FrostLogo';
 import {
   Snowflake,
   LayoutDashboard,
@@ -785,8 +786,9 @@ function FrostQuizApp() {
   // =========================================================================
   if (!authReady) {
     return (
-      <div className="min-h-screen flex items-center justify-center text-sm text-slate-500 dark:text-slate-400">
-        Initializing FrostQuiz...
+      <div className="min-h-screen flex flex-col items-center justify-center gap-3 text-sm text-slate-500 dark:text-slate-400">
+        <FrostLogo size="md" />
+        <div className="text-xs font-mono tracking-wider animate-pulse opacity-75">Initializing workspace...</div>
       </div>
     );
   }
@@ -825,13 +827,8 @@ function FrostQuizApp() {
     <div className="min-h-screen text-slate-900 dark:text-slate-100 flex">
       {/* Left Frosted Workspace Sidebar */}
       <aside className="w-64 shrink-0 hidden lg:flex flex-col fq-frost-bar border-r sticky top-0 h-screen">
-        <div className="h-16 px-5 flex items-center gap-2.5 border-b border-slate-200/60 dark:border-slate-800/70">
-          <div className="w-8 h-8 rounded-xl bg-sky-600/95 shadow-sm shadow-sky-600/25 text-white flex items-center justify-center shrink-0">
-            <Snowflake className="w-4 h-4" />
-          </div>
-          <span className="text-base font-semibold tracking-tight text-slate-900 dark:text-white whitespace-nowrap">
-            FrostQuiz
-          </span>
+        <div className="h-16 px-5 flex items-center border-b border-slate-200/60 dark:border-slate-800/70">
+          <FrostLogo size="sm" badge="Studio" />
         </div>
 
         <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
@@ -908,9 +905,9 @@ function FrostQuizApp() {
         {/* Frosted Top Bar */}
         <header className="h-16 px-6 fq-frost-bar border-b flex items-center justify-between gap-6 sticky top-0 z-20">
           <div className="flex items-center gap-4 min-w-0">
-            <span className="lg:hidden font-semibold text-base text-slate-900 dark:text-white whitespace-nowrap">
-              FrostQuiz
-            </span>
+            <div className="lg:hidden">
+              <FrostLogo size="xs" />
+            </div>
             <div className="hidden sm:flex items-center gap-2 text-sm text-slate-500 dark:text-slate-400">
               <span>Workspace</span>
               <span aria-hidden="true">/</span>
@@ -1294,6 +1291,14 @@ function FrostQuizApp() {
             <LiveProctoringView
               sessions={liveSessions}
               onSendAction={handleProctorAction}
+              onLaunchTestExam={() => {
+                const targetQuiz = quizzes[0] || (user ? buildStarterQuiz(user.uid, true) : null);
+                if (targetQuiz) {
+                  setPreviewExamQuiz(targetQuiz);
+                } else {
+                  showToast('Please create a quiz first to test live proctoring.');
+                }
+              }}
             />
           )}
 

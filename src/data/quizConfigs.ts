@@ -77,7 +77,7 @@ export const DEFAULT_QUIZ_CONFIG: QuizConfig = {
   trackTimePerQuestion: true,
 
   // 2. Proctoring & Surveillance (12)
-  proctoringEnabled: false,
+  proctoringEnabled: true,
   requireWebcam: true,
   requireScreenShare: true,
   requireMicrophone: true,

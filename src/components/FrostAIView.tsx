@@ -70,6 +70,15 @@ const FROST_MODEL_CARDS: {
   },
 ];
 
+const DEFAULT_FROST_USAGE: Record<
+  string,
+  { usedToday: number; dailyLimit: number; canGenerateImages: boolean }
+> = {
+  'glace-1.0': { usedToday: 0, dailyLimit: 25, canGenerateImages: true },
+  'sub-zero-0.5': { usedToday: 0, dailyLimit: 0, canGenerateImages: false },
+  'frost-1.5': { usedToday: 0, dailyLimit: 12, canGenerateImages: true },
+};
+
 export const FrostAIView: React.FC<FrostAIViewProps> = ({
   userId,
   threads,
@@ -85,7 +94,7 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
   const [selectedModel, setSelectedModel] = useState<FrostModelId>('glace-1.0');
   const [usage, setUsage] = useState<
     Record<string, { usedToday: number; dailyLimit: number; canGenerateImages: boolean }>
-  >({});
+  >(DEFAULT_FROST_USAGE);
 
   // Chat state
   const [promptInput, setPromptInput] = useState('');
@@ -128,13 +137,13 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
         if (parsed && typeof parsed === 'object') {
           setUsage((prev) => ({
             'glace-1.0': {
-              ...prev['glace-1.0'],
-              usedToday: Math.max(prev['glace-1.0'].usedToday, Number(parsed['glace-1.0'] || 0)),
+              ...(prev['glace-1.0'] || DEFAULT_FROST_USAGE['glace-1.0']),
+              usedToday: Math.max(prev['glace-1.0']?.usedToday || 0, Number(parsed['glace-1.0'] || 0)),
             },
-            'sub-zero-0.5': prev['sub-zero-0.5'],
+            'sub-zero-0.5': prev['sub-zero-0.5'] || DEFAULT_FROST_USAGE['sub-zero-0.5'],
             'frost-1.5': {
-              ...prev['frost-1.5'],
-              usedToday: Math.max(prev['frost-1.5'].usedToday, Number(parsed['frost-1.5'] || 0)),
+              ...(prev['frost-1.5'] || DEFAULT_FROST_USAGE['frost-1.5']),
+              usedToday: Math.max(prev['frost-1.5']?.usedToday || 0, Number(parsed['frost-1.5'] || 0)),
             },
           }));
         }
@@ -150,13 +159,13 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
         if (d?.models) {
           setUsage((prev) => ({
             'glace-1.0': {
-              ...d.models['glace-1.0'],
-              usedToday: Math.max(prev['glace-1.0'].usedToday, Number(d.models['glace-1.0']?.usedToday || 0)),
+              ...(d.models['glace-1.0'] || prev['glace-1.0'] || DEFAULT_FROST_USAGE['glace-1.0']),
+              usedToday: Math.max(prev['glace-1.0']?.usedToday || 0, Number(d.models['glace-1.0']?.usedToday || 0)),
             },
-            'sub-zero-0.5': d.models['sub-zero-0.5'],
+            'sub-zero-0.5': d.models['sub-zero-0.5'] || prev['sub-zero-0.5'] || DEFAULT_FROST_USAGE['sub-zero-0.5'],
             'frost-1.5': {
-              ...d.models['frost-1.5'],
-              usedToday: Math.max(prev['frost-1.5'].usedToday, Number(d.models['frost-1.5']?.usedToday || 0)),
+              ...(d.models['frost-1.5'] || prev['frost-1.5'] || DEFAULT_FROST_USAGE['frost-1.5']),
+              usedToday: Math.max(prev['frost-1.5']?.usedToday || 0, Number(d.models['frost-1.5']?.usedToday || 0)),
             },
           }));
         }
@@ -169,7 +178,8 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
   }, [activeThread?.messages.length]);
 
   const currentModelSpec = FROST_MODEL_CARDS.find((m) => m.id === selectedModel) || FROST_MODEL_CARDS[0];
-  const currentUsage = usage[selectedModel];
+  const currentUsage =
+    usage[selectedModel] || DEFAULT_FROST_USAGE[selectedModel] || DEFAULT_FROST_USAGE['glace-1.0'];
 
   const handleAttachImages = async (
     files: FileList | null,
@@ -255,7 +265,12 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
       if (data.usage) {
         const nextUsed = Number(data.usage.usedToday) || 0;
         setUsage((prev) => {
-          const mergedCount = Math.max(prev[selectedModel].usedToday + (data.generatedImage ? 1 : 0), nextUsed);
+          const curModelUsage =
+            prev[selectedModel] || DEFAULT_FROST_USAGE[selectedModel] || DEFAULT_FROST_USAGE['glace-1.0'];
+          const mergedCount = Math.max(
+            (curModelUsage?.usedToday || 0) + (data.generatedImage ? 1 : 0),
+            nextUsed
+          );
           const today = new Date().toISOString().slice(0, 10);
           try {
             const localKey = `fq_frost_usage_${userId}_${today}`;
@@ -265,9 +280,9 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
           return {
             ...prev,
             [selectedModel]: {
-              ...prev[selectedModel],
+              ...curModelUsage,
               usedToday: mergedCount,
-              dailyLimit: data.usage.dailyLimit,
+              dailyLimit: data.usage.dailyLimit ?? curModelUsage.dailyLimit,
             },
           };
         });

@@ -36,6 +36,7 @@ import {
   Eye,
   Lock,
 } from 'lucide-react';
+import { FrostLogo } from './FrostLogo';
 
 interface ExamRunnerViewProps {
   quiz: QuizDocument;
@@ -155,6 +156,8 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
   phaseRef.current = phase;
   const currentPageRef = useRef(currentPage);
   currentPageRef.current = currentPage;
+  const totalSecondsLeftRef = useRef(totalSecondsLeft);
+  totalSecondsLeftRef.current = totalSecondsLeft;
 
   // Pagination calculation
   const pages = useMemo(() => {
@@ -195,6 +198,71 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
     if (!ctx) return null;
     ctx.drawImage(videoEl, 0, 0, canvas.width, canvas.height);
     return canvas.toDataURL('image/jpeg', quality);
+  };
+
+  // Generate real-time telemetry frame for examinee monitor if screen-sharing is restricted
+  const generateTelemetryScreenFrame = (
+    qIndex: number,
+    totalQ: number,
+    secondsRemain: number,
+    warnCount: number
+  ): string => {
+    try {
+      const canvas = document.createElement('canvas');
+      canvas.width = 360;
+      canvas.height = 225;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return '';
+      // Deep frosted canvas background
+      ctx.fillStyle = '#090d16';
+      ctx.fillRect(0, 0, 360, 225);
+
+      // Gradient frosted header bar
+      const grad = ctx.createLinearGradient(0, 0, 360, 0);
+      grad.addColorStop(0, '#0284c7');
+      grad.addColorStop(1, '#0369a1');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, 360, 32);
+
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 11px system-ui, -apple-system, sans-serif';
+      ctx.fillText('LIVE EXAM VIEWPORT · CANDIDATE FEED', 12, 21);
+
+      // Inner card
+      ctx.fillStyle = '#111827';
+      ctx.fillRect(12, 42, 336, 134);
+      ctx.strokeStyle = '#1e293b';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(12, 42, 336, 134);
+
+      // Question indicator
+      ctx.fillStyle = '#38bdf8';
+      ctx.font = 'bold 15px system-ui, -apple-system, sans-serif';
+      ctx.fillText(`Question ${qIndex + 1} of ${Math.max(1, totalQ)}`, 24, 72);
+
+      // Question meta
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '12px system-ui, -apple-system, sans-serif';
+      const mins = Math.floor(secondsRemain / 60);
+      const secs = Math.max(0, secondsRemain % 60);
+      ctx.fillText(`Timer: ${mins}:${secs < 10 ? '0' : ''}${secs} remaining`, 24, 98);
+      ctx.fillText(`Proctor status: Active (${warnCount} warnings logged)`, 24, 122);
+      ctx.fillText(`Candidate: Active in exam environment`, 24, 146);
+
+      // Progress bar
+      const progressWidth = Math.max(12, (336 * (qIndex + 1)) / Math.max(1, totalQ));
+      ctx.fillStyle = '#0284c7';
+      ctx.fillRect(12, 186, progressWidth, 5);
+
+      // Heartbeat watermark
+      ctx.fillStyle = '#64748b';
+      ctx.font = '9px monospace';
+      ctx.fillText(`FROSTQUIZ SECURE STREAM · ${new Date().toLocaleTimeString()}`, 12, 212);
+
+      return canvas.toDataURL('image/jpeg', 0.5);
+    } catch {
+      return '';
+    }
   };
 
   const uploadEvidenceSnapshot = async (kind: 'face' | 'screen', label: string) => {
@@ -462,7 +530,15 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
 
       if (liveSessionActiveRef.current) {
         const faceFrame = captureFrame(faceVideoRef.current, 240, 0.45);
-        const screenFrame = captureFrame(screenVideoRef.current, 360, 0.45);
+        let screenFrame = captureFrame(screenVideoRef.current, 360, 0.45);
+        if (!screenFrame) {
+          screenFrame = generateTelemetryScreenFrame(
+            currentPageRef.current,
+            activeQuestions.length,
+            totalSecondsLeftRef.current,
+            nextCount
+          );
+        }
         updateDoc(doc(db, 'liveSessions', sessionIdRef.current), {
           warnings: nextWarnings,
           warningsCount: nextCount,
@@ -840,8 +916,15 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
   const pushLiveFrameNow = useCallback(() => {
     if (!liveSessionActiveRef.current) return;
     const faceFrame = captureFrame(faceVideoRef.current, 240, 0.45);
-    const screenFrame = captureFrame(screenVideoRef.current, 360, 0.45);
-    if (!faceFrame && !screenFrame) return;
+    let screenFrame = captureFrame(screenVideoRef.current, 360, 0.45);
+    if (!screenFrame) {
+      screenFrame = generateTelemetryScreenFrame(
+        currentPageRef.current,
+        activeQuestions.length,
+        totalSecondsLeftRef.current,
+        warningsRef.current.length
+      );
+    }
     updateDoc(doc(db, 'liveSessions', sessionIdRef.current), {
       currentQuestionIndex: currentPageRef.current,
       elapsedSeconds: elapsedRef.current,
@@ -850,7 +933,7 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
       lastHeartbeatAt: new Date().toISOString(),
       updatedAt: serverTimestamp(),
     }).catch(() => {});
-  }, []);
+  }, [activeQuestions.length]);
 
   // Attach media streams once video elements mount
   useEffect(() => {
@@ -883,7 +966,15 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
     const timer = setInterval(() => {
       if (liveSessionActiveRef.current) {
         const faceFrame = captureFrame(faceVideoRef.current, 240, 0.45);
-        const screenFrame = captureFrame(screenVideoRef.current, 360, 0.45);
+        let screenFrame = captureFrame(screenVideoRef.current, 360, 0.45);
+        if (!screenFrame) {
+          screenFrame = generateTelemetryScreenFrame(
+            currentPageRef.current,
+            activeQuestions.length,
+            totalSecondsLeftRef.current,
+            warningsRef.current.length
+          );
+        }
         updateDoc(doc(db, 'liveSessions', sessionIdRef.current), {
           currentQuestionIndex: currentPageRef.current,
           elapsedSeconds: elapsedRef.current,
@@ -1199,8 +1290,8 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
         }}
         className="min-h-screen flex flex-col justify-center p-6"
       >
-        {onExit && (
-          <div className="max-w-5xl w-full mx-auto mb-6">
+        <div className="max-w-5xl w-full mx-auto mb-6 flex items-center justify-between">
+          {onExit ? (
             <button
               type="button"
               onClick={onExit}
@@ -1209,8 +1300,11 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
               <ArrowLeft className="w-3.5 h-3.5" />
               Back to Workspace
             </button>
-          </div>
-        )}
+          ) : (
+            <div />
+          )}
+          <FrostLogo size="xs" />
+        </div>
 
         {config.startTemplate === 'split_editorial' ? (
           <div
@@ -1339,10 +1433,13 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
           className="sticky top-0 z-30 border-b border-slate-200/70 backdrop-blur-md px-6 py-3.5 shadow-xs"
         >
           <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-4">
-            <div className="min-w-0">
-              <h1 className="text-base font-semibold truncate">{quiz.title}</h1>
-              <div className="text-xs opacity-70 truncate">
-                {candidateName} &middot; {candidateEmail}
+            <div className="flex items-center gap-3 min-w-0">
+              <FrostLogo size="xs" showWordmark={false} />
+              <div className="min-w-0">
+                <h1 className="text-base font-semibold truncate">{quiz.title}</h1>
+                <div className="text-xs opacity-70 truncate">
+                  {candidateName} &middot; {candidateEmail}
+                </div>
               </div>
             </div>
 

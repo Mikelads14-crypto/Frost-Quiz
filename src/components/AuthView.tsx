@@ -8,6 +8,7 @@ import {
 } from 'firebase/auth';
 import { auth, googleProvider, FIREBASE_PROJECT_ID } from '../firebase';
 import { Snowflake, ArrowRight, Mail, Lock, User, CheckCircle2, AlertCircle, KeyRound, Sun, Moon } from 'lucide-react';
+import { FrostLogo } from './FrostLogo';
 
 type AuthMode = 'login' | 'signup' | 'recovery';
 
@@ -138,11 +139,8 @@ export const AuthView: React.FC<AuthViewProps> = ({ onSuccess, darkMode = false,
         />
         <div className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-950/45 to-sky-950/25" />
         <div className="absolute inset-0 p-12 flex flex-col justify-between text-white">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-sky-500/85 backdrop-blur-md border border-white/25 flex items-center justify-center shadow-lg shadow-sky-950/30">
-              <Snowflake className="w-5 h-5 text-white" />
-            </div>
-            <span className="text-xl font-semibold tracking-tight">FrostQuiz</span>
+          <div className="flex items-center">
+            <FrostLogo size="lg" badge="Studio" />
           </div>
 
           <div className="max-w-lg space-y-6">
@@ -185,12 +183,7 @@ export const AuthView: React.FC<AuthViewProps> = ({ onSuccess, darkMode = false,
 
         <div className="w-full max-w-md fq-frost rounded-2xl p-7 sm:p-9 space-y-7">
           <div className="flex items-center justify-between lg:hidden">
-            <div className="flex items-center gap-2.5">
-              <div className="w-8 h-8 rounded-lg bg-sky-600 flex items-center justify-center">
-                <Snowflake className="w-4 h-4 text-white" />
-              </div>
-              <span className="text-lg font-semibold text-slate-900 dark:text-white">FrostQuiz</span>
-            </div>
+            <FrostLogo size="sm" />
           </div>
 
           <div className="space-y-1.5">
