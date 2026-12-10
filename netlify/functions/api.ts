@@ -37,14 +37,94 @@ function getEnv(name: string): string | undefined {
   return proc?.env?.[name];
 }
 
-function getAiClient(): GoogleGenAI {
-  const apiKey = getEnv('GEMINI_API_KEY');
+let cachedGeminiKey: string | null = null;
+let keyLastFetched = 0;
+
+async function getApiKey(authHeader?: string): Promise<string | null> {
+  // 1. Direct environment variable lookup on Netlify
+  const envKey =
+    getEnv('GEMINI_API_KEY') ||
+    getEnv('VITE_GEMINI_API_KEY') ||
+    getEnv('GOOGLE_API_KEY') ||
+    getEnv('GOOGLE_GENAI_API_KEY') ||
+    getEnv('GEMINI_KEY');
+  if (envKey && envKey.trim()) {
+    return envKey.trim();
+  }
+
+  // 2. Return cached key if still fresh (valid for 15 minutes)
+  if (cachedGeminiKey && Date.now() - keyLastFetched < 15 * 60_000) {
+    return cachedGeminiKey;
+  }
+
+  // 3. Fallback: Query Firestore /systemConfig/ai REST endpoint using caller's Firebase ID token
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    const idToken = authHeader.slice(7).trim();
+    if (idToken) {
+      try {
+        const firestoreUrl = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/${firebaseConfig.firestoreDatabaseId}/documents/systemConfig/ai`;
+        const resp = await fetch(firestoreUrl, {
+          headers: {
+            Authorization: `Bearer ${idToken}`,
+          },
+        });
+        if (resp.ok) {
+          const docJson = (await resp.json()) as any;
+          const key = docJson?.fields?.geminiApiKey?.stringValue;
+          if (key && key.trim()) {
+            cachedGeminiKey = key.trim();
+            keyLastFetched = Date.now();
+            return cachedGeminiKey;
+          }
+        }
+      } catch (err) {
+        console.warn('Firestore AI key lookup notice:', err);
+      }
+    }
+  }
+
+  // Fallback to any previously cached key in container memory even if expired
+  if (cachedGeminiKey) {
+    return cachedGeminiKey;
+  }
+
+  return null;
+}
+
+async function getAiClient(authHeader?: string): Promise<GoogleGenAI> {
+  const apiKey = await getApiKey(authHeader);
   if (!apiKey) {
     throw new Error(
-      'GEMINI_API_KEY is not configured in Netlify Environment Variables. Add GEMINI_API_KEY in Netlify Site Settings -> Environment variables and redeploy.'
+      'Frost AI key is not yet configured. Please sign in as super-admin (mikelads14@gmail.com) once to sync the cloud key, or add GEMINI_API_KEY in Netlify Site Settings -> Environment variables and redeploy.'
     );
   }
-  return new GoogleGenAI({ apiKey });
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+}
+
+async function generateWithFallback(ai: GoogleGenAI, primaryModel: string, params: any) {
+  try {
+    return await ai.models.generateContent({ ...params, model: primaryModel });
+  } catch (err: any) {
+    const msg = String(err?.message || '');
+    if (
+      (msg.includes('503') ||
+        msg.includes('high demand') ||
+        msg.includes('UNAVAILABLE') ||
+        msg.includes('429')) &&
+      primaryModel !== 'gemini-3.5-flash-lite'
+    ) {
+      console.warn(`Primary model ${primaryModel} busy, falling back to gemini-3.5-flash-lite:`, msg);
+      return await ai.models.generateContent({ ...params, model: 'gemini-3.5-flash-lite' });
+    }
+    throw err;
+  }
 }
 
 const FROST_MODELS: Record<
@@ -205,14 +285,24 @@ export async function handler(event: NetlifyEvent): Promise<NetlifyResponse> {
     rawPath
       .replace(/^\/\.netlify\/functions\/api/, '')
       .replace(/^\/api/, '') || '/';
+  const authHeader = event.headers?.authorization || event.headers?.Authorization;
 
   // 1. Health Check
   if (method === 'GET' && route === '/health') {
+    const key = await getApiKey(authHeader);
+    const hasEnvKey = Boolean(
+      getEnv('GEMINI_API_KEY') ||
+      getEnv('VITE_GEMINI_API_KEY') ||
+      getEnv('GOOGLE_API_KEY') ||
+      getEnv('GOOGLE_GENAI_API_KEY') ||
+      getEnv('GEMINI_KEY')
+    );
     return json(200, {
       ok: true,
       service: 'FrostQuiz',
       runtime: 'netlify-functions',
-      aiConfigured: Boolean(getEnv('GEMINI_API_KEY')),
+      aiConfigured: Boolean(key),
+      aiKeySource: hasEnvKey ? 'netlify_env' : (key ? 'firestore_cloud_sync' : 'unconfigured'),
       time: new Date().toISOString(),
     });
   }
@@ -222,9 +312,11 @@ export async function handler(event: NetlifyEvent): Promise<NetlifyResponse> {
     const identity = await resolveCallerIdentity(event.headers);
     const isUnlimited = Boolean(identity?.isAdmin);
     const userKey = identity?.uid || String(event.queryStringParameters?.userId || 'guest');
+    const hasAiKey = Boolean(await getApiKey(authHeader));
     return json(200, {
       isAdmin: isUnlimited,
       isUnlimited,
+      aiConfigured: hasAiKey,
       models: {
         'glace-1.0': {
           usedToday: getDailyImageUsage(userKey, 'glace-1.0'),
@@ -265,7 +357,7 @@ export async function handler(event: NetlifyEvent): Promise<NetlifyResponse> {
 
       const effectiveUserId = identity?.uid || userId;
       const modelSpec = FROST_MODELS[modelId] || FROST_MODELS['glace-1.0'];
-      const ai = getAiClient();
+      const ai = await getAiClient(authHeader);
 
       const wantsImage =
         Boolean(createImage) ||
@@ -295,8 +387,7 @@ Requirements:
 - Use layered shapes, clean geometric gradients (<defs><linearGradient>...), crisp typography labels if appropriate, balanced composition, and high aesthetic polish.
 - Never use <script> tags or external URLs.`;
 
-        const svgResp = await ai.models.generateContent({
-          model: modelSpec.geminiModel,
+        const svgResp = await generateWithFallback(ai, modelSpec.geminiModel, {
           contents: svgPrompt,
           config: {
             systemInstruction:
@@ -344,8 +435,7 @@ Requirements:
 
       parts.push({ text: prompt || 'Hello Frost AI, how can you help me today?' });
 
-      const response = await ai.models.generateContent({
-        model: modelSpec.geminiModel,
+      const response = await generateWithFallback(ai, modelSpec.geminiModel, {
         contents: { parts },
         config: {
           systemInstruction: modelSpec.systemPersona,
@@ -358,7 +448,7 @@ Requirements:
       });
     } catch (err: any) {
       const msg = err?.message || 'Frost AI encountered an error processing your request.';
-      const status = msg.includes('GEMINI_API_KEY') ? 503 : 500;
+      const status = msg.includes('GEMINI_API_KEY') || msg.includes('not yet configured') ? 503 : 500;
       return json(status, { error: msg });
     }
   }
@@ -381,7 +471,7 @@ Requirements:
       } = body;
 
       const modelSpec = FROST_MODELS[modelId] || FROST_MODELS['frost-1.5'];
-      const ai = getAiClient();
+      const ai = await getAiClient(authHeader);
       const maxQuestions = isUnlimited ? 50 : 25;
       const clampedCount = Math.min(Math.max(Number(questionCount) || 5, 1), maxQuestions);
       const allowedTypes =
@@ -419,8 +509,7 @@ Rules for each question object:
         text: `${instruction}\n\nUser Prompt: ${prompt || 'Create a comprehensive assessment.'}\n\nSource Material / Notes:\n${sourceText || '(Use prompt and/or attached images)'}`,
       });
 
-      const response = await ai.models.generateContent({
-        model: modelSpec.geminiModel,
+      const response = await generateWithFallback(ai, modelSpec.geminiModel, {
         contents: { parts },
         config: {
           responseMimeType: 'application/json',
@@ -476,7 +565,7 @@ Rules for each question object:
       });
     } catch (err: any) {
       const msg = err?.message || 'Failed to generate quiz questions with Frost AI.';
-      const status = msg.includes('GEMINI_API_KEY') ? 503 : 500;
+      const status = msg.includes('GEMINI_API_KEY') || msg.includes('not yet configured') ? 503 : 500;
       return json(status, { error: msg });
     }
   }
@@ -496,7 +585,7 @@ Rules for each question object:
       } = body;
 
       const modelSpec = FROST_MODELS[modelId] || FROST_MODELS['frost-1.5'];
-      const ai = getAiClient();
+      const ai = await getAiClient(authHeader);
 
       const prompt = `Grade the candidate's response fairly with strictness="${strictness}".
 Max points: ${maxPoints}. Allow decimals up to ${decimalPrecision} decimal places for partial credit.
@@ -505,8 +594,7 @@ Reference Answer / Rubric / Correction: ${expectedCorrection || 'Evaluate accura
 Candidate Answer: ${typeof candidateAnswer === 'string' ? candidateAnswer : JSON.stringify(candidateAnswer)}
 Return JSON with: earnedPoints (number between 0 and ${maxPoints}), feedback (concise 1-2 sentence grading rationale).`;
 
-      const response = await ai.models.generateContent({
-        model: modelSpec.geminiModel,
+      const response = await generateWithFallback(ai, modelSpec.geminiModel, {
         contents: prompt,
         config: {
           responseMimeType: 'application/json',
@@ -532,7 +620,7 @@ Return JSON with: earnedPoints (number between 0 and ${maxPoints}), feedback (co
       });
     } catch (err: any) {
       const msg = err?.message || 'Frost AI grading failed.';
-      const status = msg.includes('GEMINI_API_KEY') ? 503 : 500;
+      const status = msg.includes('GEMINI_API_KEY') || msg.includes('not yet configured') ? 503 : 500;
       return json(status, { error: msg });
     }
   }
@@ -549,15 +637,14 @@ Return JSON with: earnedPoints (number between 0 and ${maxPoints}), feedback (co
         percentage,
         missedTopics = [],
       } = body;
-      const ai = getAiClient();
-      const response = await ai.models.generateContent({
-        model: 'gemini-3.5-flash-lite',
+      const ai = await getAiClient(authHeader);
+      const response = await generateWithFallback(ai, 'gemini-3.5-flash-lite', {
         contents: `Write a concise, constructive 3-sentence exam feedback summary for ${candidateName} who scored ${score}/${maxScore} (${percentage}%) on "${quizTitle}". Missed areas: ${missedTopics.slice(0, 5).join('; ') || 'None'}.`,
       });
       return json(200, { feedback: response.text || '' });
     } catch (err: any) {
       const msg = err?.message || 'Failed to generate feedback.';
-      const status = msg.includes('GEMINI_API_KEY') ? 503 : 500;
+      const status = msg.includes('GEMINI_API_KEY') || msg.includes('not yet configured') ? 503 : 500;
       return json(status, { error: msg });
     }
   }

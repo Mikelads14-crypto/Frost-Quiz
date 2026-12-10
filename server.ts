@@ -31,6 +31,25 @@ function getAiClient() {
   });
 }
 
+async function generateWithFallback(ai: GoogleGenAI, primaryModel: string, params: any) {
+  try {
+    return await ai.models.generateContent({ ...params, model: primaryModel });
+  } catch (err: any) {
+    const msg = String(err?.message || '');
+    if (
+      (msg.includes('503') ||
+        msg.includes('high demand') ||
+        msg.includes('UNAVAILABLE') ||
+        msg.includes('429')) &&
+      primaryModel !== 'gemini-3.5-flash-lite'
+    ) {
+      console.warn(`Primary model ${primaryModel} busy, falling back to gemini-3.5-flash-lite:`, msg);
+      return await ai.models.generateContent({ ...params, model: 'gemini-3.5-flash-lite' });
+    }
+    throw err;
+  }
+}
+
 // Frost AI Model Registry (Free-tier Gemini models mapped cleanly)
 const FROST_MODELS: Record<
   string,
@@ -369,6 +388,19 @@ async function startServer() {
   // -------------------------------------------------------------------------
   // 3. Frost AI Endpoints (Glace 1.0, Sub Zero 0.5, Frost 1.5)
   // -------------------------------------------------------------------------
+  app.get('/api/frost/ai-sync-key', async (req, res) => {
+    const identity = await resolveCallerIdentity(req.headers.authorization);
+    if (!identity?.isAdmin) {
+      res.status(403).json({ error: 'Admin privileges required' });
+      return;
+    }
+    const key = process.env.GEMINI_API_KEY || '';
+    res.json({
+      configured: Boolean(key),
+      geminiApiKey: key,
+    });
+  });
+
   app.get('/api/frost/usage', async (req, res) => {
     const identity = await resolveCallerIdentity(req.headers.authorization);
     const isUnlimited = Boolean(identity?.isAdmin);
@@ -447,8 +479,7 @@ Requirements:
 - Use layered shapes, clean geometric gradients (<defs><linearGradient>...), crisp typography labels if appropriate, balanced composition, and high aesthetic polish.
 - Never use <script> tags or external URLs.`;
 
-        const svgResp = await ai.models.generateContent({
-          model: modelSpec.geminiModel,
+        const svgResp = await generateWithFallback(ai, modelSpec.geminiModel, {
           contents: svgPrompt,
           config: {
             systemInstruction:
@@ -498,8 +529,7 @@ Requirements:
 
       parts.push({ text: prompt || 'Hello Frost AI, how can you help me today?' });
 
-      const response = await ai.models.generateContent({
-        model: modelSpec.geminiModel,
+      const response = await generateWithFallback(ai, modelSpec.geminiModel, {
         contents: { parts },
         config: {
           systemInstruction: modelSpec.systemPersona,
@@ -572,8 +602,7 @@ Rules for each question object:
         text: `${instruction}\n\nUser Prompt: ${prompt || 'Create a comprehensive assessment.'}\n\nSource Material / Notes:\n${sourceText || '(Use prompt and/or attached images)'}`,
       });
 
-      const response = await ai.models.generateContent({
-        model: modelSpec.geminiModel,
+      const response = await generateWithFallback(ai, modelSpec.geminiModel, {
         contents: { parts },
         config: {
           responseMimeType: 'application/json',

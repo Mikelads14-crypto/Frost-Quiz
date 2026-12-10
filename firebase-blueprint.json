@@ -127,6 +127,17 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["sessionId", "quizId", "quizTitle", "ownerId", "candidateName", "candidateEmail", "startedAt", "lastHeartbeatAt", "currentQuestionIndex", "totalQuestions", "elapsedSeconds", "warningsCount", "warnings", "visitedSites", "audioTranscripts", "status", "createdAt", "updatedAt"]
+    },
+    "SystemConfig": {
+      "title": "SystemConfig",
+      "description": "System-wide settings such as serverless Frost AI configuration.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "geminiApiKey": { "type": "string", "maxLength": 500 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "geminiApiKey", "updatedAt"]
     }
   },
   "firestore": {
@@ -153,6 +164,10 @@
     "/liveSessions/{sessionId}": {
       "schema": { "$ref": "#/entities/LiveSession" },
       "description": "Real-time serverless proctoring sessions synced between candidate and creator."
+    },
+    "/systemConfig/{configId}": {
+      "schema": { "$ref": "#/entities/SystemConfig" },
+      "description": "System configuration readable by authenticated users and manageable by super admin."
     }
   }
 }

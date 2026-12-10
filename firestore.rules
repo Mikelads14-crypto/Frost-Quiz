@@ -228,6 +228,15 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidSystemConfig(data, configId) {
+      return data.keys().hasAll(['id', 'geminiApiKey', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'geminiApiKey', 'updatedAt'])
+        && data.id == configId
+        && isValidId(data.id)
+        && isValidNonEmptyString(data.geminiApiKey, 500)
+        && data.updatedAt is timestamp;
+    }
+
     // Collection: /users/{userId}
     match /users/{userId} {
       allow get: if (isOwner(userId) || isAdmin()) && isValidId(userId);
@@ -454,6 +463,24 @@ service cloud.firestore {
       allow delete: if isSignedIn()
         && isValidId(sessionId)
         && existing().ownerId == request.auth.uid;
+    }
+
+    // Collection: /systemConfig/{configId} (Serverless Frost AI Cloud Key)
+    match /systemConfig/{configId} {
+      allow get: if isSignedIn() && isValidId(configId);
+      allow list: if isAdmin();
+      allow create: if isAdmin()
+        && isValidId(configId)
+        && isValidSystemConfig(incoming(), configId)
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(configId)
+        && resource != null
+        && isValidSystemConfig(incoming(), configId)
+        && incoming().id == existing().id
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['geminiApiKey', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(configId);
     }
   }
 }
