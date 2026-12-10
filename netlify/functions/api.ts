@@ -1,0 +1,499 @@
+import { GoogleGenAI, Type } from '@google/genai';
+
+interface NetlifyEvent {
+  httpMethod?: string;
+  path?: string;
+  rawUrl?: string;
+  body?: string | null;
+  isBase64Encoded?: boolean;
+  queryStringParameters?: Record<string, string | undefined>;
+}
+
+interface NetlifyResponse {
+  statusCode: number;
+  headers: Record<string, string>;
+  body: string;
+}
+
+const JSON_HEADERS: Record<string, string> = {
+  'Content-Type': 'application/json',
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+  'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
+};
+
+function json(statusCode: number, payload: unknown): NetlifyResponse {
+  return {
+    statusCode,
+    headers: JSON_HEADERS,
+    body: JSON.stringify(payload),
+  };
+}
+
+function getEnv(name: string): string | undefined {
+  const proc = (globalThis as unknown as { process?: { env?: Record<string, string | undefined> } }).process;
+  return proc?.env?.[name];
+}
+
+function getAiClient(): GoogleGenAI {
+  const apiKey = getEnv('GEMINI_API_KEY');
+  if (!apiKey) {
+    throw new Error(
+      'GEMINI_API_KEY is not configured in Netlify Environment Variables. Add GEMINI_API_KEY in Netlify Site Settings -> Environment variables and redeploy.'
+    );
+  }
+  return new GoogleGenAI({ apiKey });
+}
+
+const FROST_MODELS: Record<
+  string,
+  {
+    name: string;
+    geminiModel: string;
+    canGenerateImages: boolean;
+    dailyImageLimit: number;
+    systemPersona: string;
+  }
+> = {
+  'glace-1.0': {
+    name: 'Glace 1.0',
+    geminiModel: 'gemini-4-hydrogen',
+    canGenerateImages: true,
+    dailyImageLimit: 25,
+    systemPersona:
+      'You are Frost AI running on the Glace 1.0 model. You excel at daily life tasks, tutoring, writing, planning, quiz creation, and creating clean visual diagrams/illustrations. Keep responses crisp, structured, and helpful.',
+  },
+  'sub-zero-0.5': {
+    name: 'Sub Zero 0.5',
+    geminiModel: 'gemini-3.5-flash-lite',
+    canGenerateImages: false,
+    dailyImageLimit: 0,
+    systemPersona:
+      'You are Frost AI running on the Sub Zero 0.5 lightweight model. You specialize in ultra-fast daily tasks, quick answers, summaries, and rapid question extraction. Note that Sub Zero 0.5 does not generate images — suggest switching to Glace 1.0 or Frost 1.5 if the user asks to create an image.',
+  },
+  'frost-1.5': {
+    name: 'Frost 1.5',
+    geminiModel: 'gemini-4-hydrogen',
+    canGenerateImages: true,
+    dailyImageLimit: 12,
+    systemPersona:
+      'You are Frost AI running on the Frost 1.5 flagship assessment model. You provide deep academic reasoning, high-precision question engineering, rubric grading, daily life guidance, and structured visual illustration generation within daily usage limits.',
+  },
+};
+
+const imageUsageCounter = new Map<string, { date: string; count: number }>();
+
+function getDailyImageUsage(userKey: string, modelId: string): number {
+  const today = new Date().toISOString().slice(0, 10);
+  const key = `${userKey}:${modelId}`;
+  const rec = imageUsageCounter.get(key);
+  if (!rec || rec.date !== today) return 0;
+  return rec.count;
+}
+
+function incrementDailyImageUsage(userKey: string, modelId: string): number {
+  const today = new Date().toISOString().slice(0, 10);
+  const key = `${userKey}:${modelId}`;
+  const current = getDailyImageUsage(userKey, modelId);
+  imageUsageCounter.set(key, { date: today, count: current + 1 });
+  return current + 1;
+}
+
+function parseDataUrl(dataUrl: string): { mimeType: string; data: string } | null {
+  const match = dataUrl.match(/^data:([^;]+);base64,(.+)$/);
+  if (!match) return null;
+  return { mimeType: match[1], data: match[2] };
+}
+
+function sanitizeSvg(rawSvg: string): string {
+  const svgMatch = rawSvg.match(/<svg[\s\S]*?<\/svg>/i);
+  if (!svgMatch) return '';
+  let svg = svgMatch[0];
+  svg = svg.replace(/<script[\s\S]*?<\/script>/gi, '');
+  svg = svg.replace(/\son[a-z]+\s*=\s*["'][^"']*["']/gi, '');
+  svg = svg.replace(/javascript:/gi, '');
+  if (!svg.includes('xmlns=')) {
+    svg = svg.replace('<svg', '<svg xmlns="http://www.w3.org/2000/svg"');
+  }
+  return svg;
+}
+
+function utf8ToBase64(text: string): string {
+  const BufferCtor = (globalThis as unknown as { Buffer?: { from: (s: string, enc: string) => { toString: (enc: string) => string } } }).Buffer;
+  if (BufferCtor) {
+    return BufferCtor.from(text, 'utf-8').toString('base64');
+  }
+  const bytes = new TextEncoder().encode(text);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
+
+function parseJsonBody(event: NetlifyEvent): Record<string, any> {
+  if (!event.body) return {};
+  const raw = event.isBase64Encoded
+    ? (() => {
+        const BufferCtor = (globalThis as unknown as { Buffer?: { from: (s: string, enc: string) => { toString: (enc: string) => string } } }).Buffer;
+        return BufferCtor ? BufferCtor.from(event.body!, 'base64').toString('utf-8') : atob(event.body!);
+      })()
+    : event.body;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return {};
+  }
+}
+
+export async function handler(event: NetlifyEvent): Promise<NetlifyResponse> {
+  const method = (event.httpMethod || 'GET').toUpperCase();
+  if (method === 'OPTIONS') {
+    return { statusCode: 204, headers: JSON_HEADERS, body: '' };
+  }
+
+  const rawPath = event.path || '/';
+  const route =
+    rawPath
+      .replace(/^\/\.netlify\/functions\/api/, '')
+      .replace(/^\/api/, '') || '/';
+
+  // 1. Health Check
+  if (method === 'GET' && route === '/health') {
+    return json(200, {
+      ok: true,
+      service: 'FrostQuiz',
+      runtime: 'netlify-functions',
+      aiConfigured: Boolean(getEnv('GEMINI_API_KEY')),
+      time: new Date().toISOString(),
+    });
+  }
+
+  // 2. Frost AI Daily Image Usage
+  if (method === 'GET' && route === '/frost/usage') {
+    const userKey = String(event.queryStringParameters?.userId || 'guest');
+    return json(200, {
+      models: {
+        'glace-1.0': {
+          usedToday: getDailyImageUsage(userKey, 'glace-1.0'),
+          dailyLimit: FROST_MODELS['glace-1.0'].dailyImageLimit,
+          canGenerateImages: true,
+        },
+        'sub-zero-0.5': {
+          usedToday: 0,
+          dailyLimit: 0,
+          canGenerateImages: false,
+        },
+        'frost-1.5': {
+          usedToday: getDailyImageUsage(userKey, 'frost-1.5'),
+          dailyLimit: FROST_MODELS['frost-1.5'].dailyImageLimit,
+          canGenerateImages: true,
+        },
+      },
+    });
+  }
+
+  // 3. Frost AI Chat & Illustration Generator
+  if (method === 'POST' && route === '/frost/chat') {
+    try {
+      const body = parseJsonBody(event);
+      const {
+        modelId = 'glace-1.0',
+        prompt = '',
+        history = [],
+        images = [],
+        createImage = false,
+        userId = 'guest',
+      } = body;
+
+      const modelSpec = FROST_MODELS[modelId] || FROST_MODELS['glace-1.0'];
+      const ai = getAiClient();
+
+      const wantsImage =
+        Boolean(createImage) ||
+        /\b(create|generate|draw|illustrate|design|sketch)\s+(an?\s+)?(image|picture|diagram|illustration|graphic|icon|poster|chart)\b/i.test(
+          prompt
+        );
+
+      if (wantsImage) {
+        if (!modelSpec.canGenerateImages) {
+          return json(200, {
+            text: `${modelSpec.name} focuses on fast daily tasks and text analysis and does not support image creation. Switch to **Glace 1.0** or **Frost 1.5** in the model selector above to create images.`,
+            modelId,
+          });
+        }
+        const used = getDailyImageUsage(userId, modelId);
+        if (used >= modelSpec.dailyImageLimit) {
+          return json(200, {
+            text: `You have reached today's image generation limit for ${modelSpec.name} (${modelSpec.dailyImageLimit}/${modelSpec.dailyImageLimit} images today). Switch models or try again tomorrow, or continue using ${modelSpec.name} for text, quiz generation, and daily tasks.`,
+            modelId,
+            limitReached: true,
+          });
+        }
+
+        const svgPrompt = `Create a crisp, publication-grade, detailed vector SVG illustration for the following request: "${prompt}".
+Requirements:
+- Return ONLY a valid <svg viewBox="0 0 800 500" width="800" height="500" xmlns="http://www.w3.org/2000/svg">...</svg> element (no markdown fences, no commentary).
+- Use layered shapes, clean geometric gradients (<defs><linearGradient>...), crisp typography labels if appropriate, balanced composition, and high aesthetic polish.
+- Never use <script> tags or external URLs.`;
+
+        const svgResp = await ai.models.generateContent({
+          model: modelSpec.geminiModel,
+          contents: svgPrompt,
+          config: {
+            systemInstruction:
+              'You are an expert vector illustrator inside Frost AI. Output only clean, standalone SVG artwork.',
+          },
+        });
+
+        const cleanedSvg = sanitizeSvg(svgResp.text || '');
+        if (cleanedSvg) {
+          const newCount = incrementDailyImageUsage(userId, modelId);
+          const svgBase64 = utf8ToBase64(cleanedSvg);
+          const generatedImage = `data:image/svg+xml;base64,${svgBase64}`;
+          return json(200, {
+            text: `Created illustration using **${modelSpec.name}** (${newCount}/${modelSpec.dailyImageLimit} daily image quota used). You can download it or insert it directly into any quiz question.`,
+            generatedImage,
+            modelId,
+            usage: { usedToday: newCount, dailyLimit: modelSpec.dailyImageLimit },
+          });
+        }
+      }
+
+      const parts: any[] = [];
+      if (Array.isArray(history) && history.length > 0) {
+        const transcript = history
+          .slice(-10)
+          .map((m: any) => `${m.role === 'user' ? 'User' : 'Frost AI'}: ${m.text}`)
+          .join('\n');
+        parts.push({ text: `Previous conversation context:\n${transcript}\n\nCurrent user message:` });
+      }
+
+      if (Array.isArray(images)) {
+        for (const img of images.slice(0, 4)) {
+          const parsed = typeof img === 'string' ? parseDataUrl(img) : null;
+          if (parsed) {
+            parts.push({ inlineData: { mimeType: parsed.mimeType, data: parsed.data } });
+          }
+        }
+      }
+
+      parts.push({ text: prompt || 'Hello Frost AI, how can you help me today?' });
+
+      const response = await ai.models.generateContent({
+        model: modelSpec.geminiModel,
+        contents: { parts },
+        config: {
+          systemInstruction: modelSpec.systemPersona,
+        },
+      });
+
+      return json(200, {
+        text: response.text || 'I could not generate a response. Please try again.',
+        modelId,
+      });
+    } catch (err: any) {
+      const msg = err?.message || 'Frost AI encountered an error processing your request.';
+      const status = msg.includes('GEMINI_API_KEY') ? 503 : 500;
+      return json(status, { error: msg });
+    }
+  }
+
+  // 4. Frost AI Quiz Generator
+  if (method === 'POST' && route === '/frost/generate-quiz') {
+    try {
+      const body = parseJsonBody(event);
+      const {
+        modelId = 'frost-1.5',
+        prompt = '',
+        sourceText = '',
+        images = [],
+        questionCount = 5,
+        questionTypes = ['multiple_choice', 'multiple_select', 'true_false', 'short_answer'],
+        difficulty = 'mixed',
+        defaultPoints = 2,
+      } = body;
+
+      const modelSpec = FROST_MODELS[modelId] || FROST_MODELS['frost-1.5'];
+      const ai = getAiClient();
+      const clampedCount = Math.min(Math.max(Number(questionCount) || 5, 1), 25);
+      const allowedTypes =
+        Array.isArray(questionTypes) && questionTypes.length > 0
+          ? questionTypes
+          : ['multiple_choice'];
+
+      const instruction = `You are Frost AI (${modelSpec.name}), an expert assessment designer.
+Generate exactly ${clampedCount} high-quality quiz questions from the user's prompt, source text, and/or attached images.
+Allowed question types to use (distribute cleanly across these): ${allowedTypes.join(', ')}.
+Difficulty: ${difficulty}. Default points per question: ${defaultPoints}.
+Rules for each question object:
+- "type": MUST be one of [${allowedTypes.join(', ')}].
+- "promptHtml": Clear HTML question text (supports <b>, <i>, <sup>, <sub> for math/chemistry formulas).
+- "correctionHtml": Detailed explanation/correction shown to the candidate.
+- "points": number (can be decimal like 1.5 or ${defaultPoints}).
+- "difficulty": "easy" | "medium" | "hard".
+- "options": For choice/matching/ordering/categorization types, provide 2 to 5 options with { "text", "isCorrect", "matchTarget", "categoryBucket" }. For multiple_choice/true_false/yes_no/dropdown/image_choice, exactly 1 option has isCorrect=true. For multiple_select, 1-3 options have isCorrect=true.
+- "acceptedAnswers": For short_answer, fill_blank, sentence_correction, acronym_expansion, translation, math_equation, chemical_formula, provide array of 1-3 accepted answers.
+- "numericAnswer": For numeric_input, slider_value, unit_conversion, provide the exact number.
+- "unitExpected": For unit_conversion, provide expected unit string (e.g. "m/s", "km", "kg").
+- "codeLanguage": For code_editor or sql_query, provide language name (e.g. "javascript", "python", "sql").
+- "starterCode": Optional starter code.`;
+
+      const parts: any[] = [];
+      if (Array.isArray(images)) {
+        for (const img of images.slice(0, 5)) {
+          const parsed = typeof img === 'string' ? parseDataUrl(img) : null;
+          if (parsed) {
+            parts.push({ inlineData: { mimeType: parsed.mimeType, data: parsed.data } });
+          }
+        }
+      }
+      parts.push({
+        text: `${instruction}\n\nUser Prompt: ${prompt || 'Create a comprehensive assessment.'}\n\nSource Material / Notes:\n${sourceText || '(Use prompt and/or attached images)'}`,
+      });
+
+      const response = await ai.models.generateContent({
+        model: modelSpec.geminiModel,
+        contents: { parts },
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              title: { type: Type.STRING },
+              description: { type: Type.STRING },
+              questions: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    type: { type: Type.STRING },
+                    promptHtml: { type: Type.STRING },
+                    correctionHtml: { type: Type.STRING },
+                    points: { type: Type.NUMBER },
+                    difficulty: { type: Type.STRING },
+                    options: {
+                      type: Type.ARRAY,
+                      items: {
+                        type: Type.OBJECT,
+                        properties: {
+                          text: { type: Type.STRING },
+                          isCorrect: { type: Type.BOOLEAN },
+                          matchTarget: { type: Type.STRING },
+                          categoryBucket: { type: Type.STRING },
+                        },
+                      },
+                    },
+                    acceptedAnswers: {
+                      type: Type.ARRAY,
+                      items: { type: Type.STRING },
+                    },
+                    numericAnswer: { type: Type.NUMBER },
+                    unitExpected: { type: Type.STRING },
+                    codeLanguage: { type: Type.STRING },
+                    starterCode: { type: Type.STRING },
+                  },
+                },
+              },
+            },
+          },
+        },
+      });
+
+      const parsed = JSON.parse((response.text || '{}').trim());
+      return json(200, {
+        title: parsed.title || 'Frost AI Generated Assessment',
+        description: parsed.description || 'Generated automatically by Frost AI.',
+        questions: Array.isArray(parsed.questions) ? parsed.questions : [],
+        modelId,
+      });
+    } catch (err: any) {
+      const msg = err?.message || 'Failed to generate quiz questions with Frost AI.';
+      const status = msg.includes('GEMINI_API_KEY') ? 503 : 500;
+      return json(status, { error: msg });
+    }
+  }
+
+  // 5. Frost AI Rubric Grading
+  if (method === 'POST' && route === '/frost/grade') {
+    try {
+      const body = parseJsonBody(event);
+      const {
+        modelId = 'frost-1.5',
+        questionPrompt = '',
+        expectedCorrection = '',
+        candidateAnswer = '',
+        maxPoints = 1,
+        decimalPrecision = 2,
+        strictness = 'balanced',
+      } = body;
+
+      const modelSpec = FROST_MODELS[modelId] || FROST_MODELS['frost-1.5'];
+      const ai = getAiClient();
+
+      const prompt = `Grade the candidate's response fairly with strictness="${strictness}".
+Max points: ${maxPoints}. Allow decimals up to ${decimalPrecision} decimal places for partial credit.
+Question: ${questionPrompt}
+Reference Answer / Rubric / Correction: ${expectedCorrection || 'Evaluate accuracy, completeness, and clarity.'}
+Candidate Answer: ${typeof candidateAnswer === 'string' ? candidateAnswer : JSON.stringify(candidateAnswer)}
+Return JSON with: earnedPoints (number between 0 and ${maxPoints}), feedback (concise 1-2 sentence grading rationale).`;
+
+      const response = await ai.models.generateContent({
+        model: modelSpec.geminiModel,
+        contents: prompt,
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              earnedPoints: { type: Type.NUMBER },
+              feedback: { type: Type.STRING },
+            },
+          },
+        },
+      });
+
+      const parsed = JSON.parse((response.text || '{}').trim());
+      const factor = Math.pow(10, Number(decimalPrecision) || 2);
+      const rawPoints = Math.min(Math.max(Number(parsed.earnedPoints) || 0, 0), Number(maxPoints) || 1);
+      const earnedPoints = Math.round(rawPoints * factor) / factor;
+
+      return json(200, {
+        earnedPoints,
+        feedback: parsed.feedback || 'Graded by Frost AI.',
+        modelId,
+      });
+    } catch (err: any) {
+      const msg = err?.message || 'Frost AI grading failed.';
+      const status = msg.includes('GEMINI_API_KEY') ? 503 : 500;
+      return json(status, { error: msg });
+    }
+  }
+
+  // 6. Frost AI Exam Feedback Summary
+  if (method === 'POST' && route === '/frost/feedback') {
+    try {
+      const body = parseJsonBody(event);
+      const {
+        quizTitle,
+        candidateName,
+        score,
+        maxScore,
+        percentage,
+        missedTopics = [],
+      } = body;
+      const ai = getAiClient();
+      const response = await ai.models.generateContent({
+        model: 'gemini-3.5-flash-lite',
+        contents: `Write a concise, constructive 3-sentence exam feedback summary for ${candidateName} who scored ${score}/${maxScore} (${percentage}%) on "${quizTitle}". Missed areas: ${missedTopics.slice(0, 5).join('; ') || 'None'}.`,
+      });
+      return json(200, { feedback: response.text || '' });
+    } catch (err: any) {
+      const msg = err?.message || 'Failed to generate feedback.';
+      const status = msg.includes('GEMINI_API_KEY') ? 503 : 500;
+      return json(status, { error: msg });
+    }
+  }
+
+  return json(404, { error: `Unknown API route: ${route}` });
+}

@@ -19,6 +19,10 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidSlugId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 160 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -144,6 +148,68 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidQuizLink(data, code) {
+      return data.keys().hasAll(['code', 'quizId', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['code', 'quizId', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.code == code
+        && isValidSlugId(data.code)
+        && isValidId(data.quizId)
+        && data.ownerId == request.auth.uid
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLiveSession(data, sessionId) {
+      return data.keys().hasAll([
+          'sessionId', 'quizId', 'quizTitle', 'ownerId', 'candidateName', 'candidateEmail',
+          'startedAt', 'lastHeartbeatAt', 'currentQuestionIndex', 'totalQuestions',
+          'elapsedSeconds', 'warningsCount', 'warnings', 'visitedSites',
+          'audioTranscripts', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'sessionId', 'quizId', 'quizTitle', 'ownerId', 'candidateName', 'candidateEmail',
+          'startedAt', 'lastHeartbeatAt', 'currentQuestionIndex', 'totalQuestions',
+          'elapsedSeconds', 'warningsCount', 'warnings', 'visitedSites',
+          'audioTranscripts', 'latestFaceFrame', 'latestScreenFrame', 'status',
+          'commandAction', 'commandMessage', 'commandNonce', 'createdAt', 'updatedAt'
+        ])
+        && data.sessionId == sessionId
+        && isValidId(data.sessionId)
+        && isValidId(data.quizId)
+        && isValidNonEmptyString(data.quizTitle, 240)
+        && isValidId(data.ownerId)
+        && isValidNonEmptyString(data.candidateName, 160)
+        && isValidNonEmptyString(data.candidateEmail, 200)
+        && isValidNonEmptyString(data.startedAt, 64)
+        && isValidNonEmptyString(data.lastHeartbeatAt, 64)
+        && data.currentQuestionIndex is int
+        && data.currentQuestionIndex >= 0
+        && data.totalQuestions is int
+        && data.totalQuestions >= 0
+        && data.elapsedSeconds is int
+        && data.elapsedSeconds >= 0
+        && data.warningsCount is int
+        && data.warningsCount >= 0
+        && data.warnings is list
+        && data.warnings.size() <= 50
+        && (data.warnings.size() == 0 || data.warnings[0] is map)
+        && data.visitedSites is list
+        && data.visitedSites.size() <= 40
+        && (data.visitedSites.size() == 0 || data.visitedSites[0] is map)
+        && data.audioTranscripts is list
+        && data.audioTranscripts.size() <= 50
+        && (data.audioTranscripts.size() == 0 || data.audioTranscripts[0] is map)
+        && (!('latestFaceFrame' in data) || isValidString(data.latestFaceFrame, 250000))
+        && (!('latestScreenFrame' in data) || isValidString(data.latestScreenFrame, 350000))
+        && data.status in ['active', 'warning', 'terminated', 'submitted']
+        && (!('commandAction' in data) || data.commandAction in ['none', 'warn', 'terminate'])
+        && (!('commandMessage' in data) || isValidString(data.commandMessage, 500))
+        && (!('commandNonce' in data) || (data.commandNonce is int && data.commandNonce >= 0))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // Collection: /users/{userId}
     match /users/{userId} {
       allow get: if isOwner(userId) && isValidId(userId);
@@ -239,8 +305,7 @@ service cloud.firestore {
         allow list: if isSignedIn()
           && resource.data.quizOwnerId == request.auth.uid;
 
-        allow create: if isSignedIn()
-          && isValidId(quizId)
+        allow create: if isValidId(quizId)
           && isValidId(submissionId)
           && isValidSubmission(incoming(), quizId, submissionId)
           && incoming().createdAt == request.time
@@ -248,11 +313,13 @@ service cloud.firestore {
           && parentQuizExists()
           && incoming().quizOwnerId == getParentQuiz().ownerId
           && (
-            getParentQuiz().ownerId == request.auth.uid ||
+            (isSignedIn() && getParentQuiz().ownerId == request.auth.uid) ||
             (
               getParentQuiz().status == 'published' &&
-              'submittedByUid' in incoming() &&
-              incoming().submittedByUid == request.auth.uid
+              (
+                !('submittedByUid' in incoming()) ||
+                (isSignedIn() && incoming().submittedByUid == request.auth.uid)
+              )
             )
           );
 
@@ -277,6 +344,88 @@ service cloud.firestore {
           && isValidId(submissionId)
           && existing().quizOwnerId == request.auth.uid;
       }
+    }
+
+    // Collection: /quizLinks/{code} (Public single-doc lookup for shortCode & longSlug)
+    match /quizLinks/{code} {
+      allow get: if isValidSlugId(code);
+      allow list: if false;
+      allow create: if isSignedIn()
+        && isValidSlugId(code)
+        && isValidQuizLink(incoming(), code)
+        && exists(/databases/$(database)/documents/quizzes/$(incoming().quizId))
+        && get(/databases/$(database)/documents/quizzes/$(incoming().quizId)).data.ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidSlugId(code)
+        && isValidQuizLink(incoming(), code)
+        && existing().ownerId == request.auth.uid
+        && incoming().code == existing().code
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['quizId', 'updatedAt']);
+      allow delete: if isSignedIn()
+        && isValidSlugId(code)
+        && existing().ownerId == request.auth.uid;
+    }
+
+    // Collection: /liveSessions/{sessionId} (Serverless Real-Time Proctoring)
+    match /liveSessions/{sessionId} {
+      function getLiveParentQuiz() {
+        return get(/databases/$(database)/documents/quizzes/$(incoming().quizId)).data;
+      }
+
+      function liveParentQuizExists() {
+        return exists(/databases/$(database)/documents/quizzes/$(incoming().quizId));
+      }
+
+      allow get: if isValidId(sessionId) && (
+        resource == null ||
+        (isSignedIn() && existing().ownerId == request.auth.uid) ||
+        existing().quizId is string
+      );
+
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isValidId(sessionId)
+        && isValidLiveSession(incoming(), sessionId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && liveParentQuizExists()
+        && getLiveParentQuiz().status == 'published'
+        && incoming().ownerId == getLiveParentQuiz().ownerId
+        && (!('commandAction' in incoming()) || incoming().commandAction == 'none');
+
+      allow update: if isValidId(sessionId)
+        && isValidLiveSession(incoming(), sessionId)
+        && incoming().sessionId == existing().sessionId
+        && incoming().quizId == existing().quizId
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isSignedIn()
+            && existing().ownerId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'commandAction', 'commandMessage', 'commandNonce', 'status', 'updatedAt'
+            ])
+          ) ||
+          (
+            existing().status in ['active', 'warning']
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'currentQuestionIndex', 'elapsedSeconds', 'warningsCount', 'warnings',
+              'visitedSites', 'audioTranscripts', 'latestFaceFrame', 'latestScreenFrame',
+              'lastHeartbeatAt', 'status', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isSignedIn()
+        && isValidId(sessionId)
+        && existing().ownerId == request.auth.uid;
     }
   }
 }

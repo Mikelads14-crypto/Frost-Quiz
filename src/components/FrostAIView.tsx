@@ -119,10 +119,47 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
   const activeThread = threads.find((t) => t.id === activeThreadId) || threads[0] || null;
 
   useEffect(() => {
+    const today = new Date().toISOString().slice(0, 10);
+    const localKey = `fq_frost_usage_${userId}_${today}`;
+    try {
+      const cached = localStorage.getItem(localKey);
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        if (parsed && typeof parsed === 'object') {
+          setUsage((prev) => ({
+            'glace-1.0': {
+              ...prev['glace-1.0'],
+              usedToday: Math.max(prev['glace-1.0'].usedToday, Number(parsed['glace-1.0'] || 0)),
+            },
+            'sub-zero-0.5': prev['sub-zero-0.5'],
+            'frost-1.5': {
+              ...prev['frost-1.5'],
+              usedToday: Math.max(prev['frost-1.5'].usedToday, Number(parsed['frost-1.5'] || 0)),
+            },
+          }));
+        }
+      }
+    } catch {}
+
     fetch(`/api/frost/usage?userId=${encodeURIComponent(userId)}`)
-      .then((r) => r.json())
+      .then(async (r) => {
+        const text = await r.text();
+        return text ? JSON.parse(text) : {};
+      })
       .then((d) => {
-        if (d?.models) setUsage(d.models);
+        if (d?.models) {
+          setUsage((prev) => ({
+            'glace-1.0': {
+              ...d.models['glace-1.0'],
+              usedToday: Math.max(prev['glace-1.0'].usedToday, Number(d.models['glace-1.0']?.usedToday || 0)),
+            },
+            'sub-zero-0.5': d.models['sub-zero-0.5'],
+            'frost-1.5': {
+              ...d.models['frost-1.5'],
+              usedToday: Math.max(prev['frost-1.5'].usedToday, Number(d.models['frost-1.5']?.usedToday || 0)),
+            },
+          }));
+        }
       })
       .catch(() => {});
   }, [userId]);
@@ -200,20 +237,40 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
           userId,
         }),
       });
-      const data = await res.json();
+      const rawText = await res.text();
+      let data: any = {};
+      try {
+        data = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        throw new Error(
+          res.ok
+            ? 'Frost AI returned an unexpected response.'
+            : `Frost AI service error (${res.status}). Ensure GEMINI_API_KEY is configured in Netlify Environment Variables.`
+        );
+      }
       if (!res.ok) {
         throw new Error(data?.error || 'Frost AI request failed.');
       }
 
       if (data.usage) {
-        setUsage((prev) => ({
-          ...prev,
-          [selectedModel]: {
-            ...prev[selectedModel],
-            usedToday: data.usage.usedToday,
-            dailyLimit: data.usage.dailyLimit,
-          },
-        }));
+        const nextUsed = Number(data.usage.usedToday) || 0;
+        setUsage((prev) => {
+          const mergedCount = Math.max(prev[selectedModel].usedToday + (data.generatedImage ? 1 : 0), nextUsed);
+          const today = new Date().toISOString().slice(0, 10);
+          try {
+            const localKey = `fq_frost_usage_${userId}_${today}`;
+            const cur = JSON.parse(localStorage.getItem(localKey) || '{}');
+            localStorage.setItem(localKey, JSON.stringify({ ...cur, [selectedModel]: mergedCount }));
+          } catch {}
+          return {
+            ...prev,
+            [selectedModel]: {
+              ...prev[selectedModel],
+              usedToday: mergedCount,
+              dailyLimit: data.usage.dailyLimit,
+            },
+          };
+        });
       }
 
       const aiMsg: FrostMessage = {
@@ -259,7 +316,15 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
           defaultPoints: genPoints,
         }),
       });
-      const data = await res.json();
+      const rawGenText = await res.text();
+      let data: any = {};
+      try {
+        data = rawGenText ? JSON.parse(rawGenText) : {};
+      } catch {
+        throw new Error(
+          `Frost AI quiz generator error (${res.status}). Verify GEMINI_API_KEY is set in Netlify Environment Variables.`
+        );
+      }
       if (!res.ok) {
         throw new Error(data?.error || 'Failed to generate questions.');
       }

@@ -46,6 +46,10 @@ export const AuthView: React.FC<AuthViewProps> = ({ onSuccess, darkMode = false,
     if (code === 'auth/invalid-email') {
       return 'Please enter a valid email address.';
     }
+    if (code === 'auth/unauthorized-domain') {
+      const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+      return `Domain "${host}" is not authorized for Google Sign-In yet. Open Firebase Console -> Authentication -> Settings -> Authorized domains (project ${FIREBASE_PROJECT_ID}) and add "${host}".`;
+    }
     if (code === 'auth/popup-closed-by-user') {
       return 'Google sign-in popup was closed before completing.';
     }

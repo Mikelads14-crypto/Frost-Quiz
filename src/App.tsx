@@ -7,6 +7,7 @@ import {
   getDoc,
   getDocs,
   limit,
+  onSnapshot,
   query,
   serverTimestamp,
   setDoc,
@@ -149,7 +150,9 @@ function FrostQuizApp() {
   const [toast, setToast] = useState<string | null>(null);
   const [copiedQuizId, setCopiedQuizId] = useState<string | null>(null);
 
-  const creatorWsRef = useRef<WebSocket | null>(null);
+  const quizzesRef = useRef<QuizDocument[]>([]);
+  quizzesRef.current = quizzes;
+  const knownLiveSessionsRef = useRef<Map<string, LiveProctorSession>>(new Map());
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -194,7 +197,43 @@ function FrostQuizApp() {
     return unsub;
   }, []);
 
-  // Resolve direct public quiz link (/?q=... or /?take=...)
+  // Sync shortCode & longSlug to Firestore /quizLinks/{code} so links work permanently on Netlify
+  const syncQuizLinksToFirestore = useCallback(async (qz: QuizDocument) => {
+    if (!auth.currentUser) return;
+    const codes = Array.from(new Set([qz.shortCode, qz.longSlug].filter(Boolean)));
+    for (const code of codes) {
+      if (!/^[a-zA-Z0-9_-]{1,160}$/.test(code)) continue;
+      const linkRef = doc(db, 'quizLinks', code);
+      try {
+        if (qz.status === 'published') {
+          const snap = await getDoc(linkRef);
+          if (!snap.exists()) {
+            await setDoc(linkRef, {
+              code,
+              quizId: qz.id,
+              ownerId: qz.ownerId,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          } else if (snap.data()?.quizId !== qz.id && snap.data()?.ownerId === qz.ownerId) {
+            await updateDoc(linkRef, {
+              quizId: qz.id,
+              updatedAt: serverTimestamp(),
+            });
+          }
+        } else {
+          const snap = await getDoc(linkRef);
+          if (snap.exists() && snap.data()?.ownerId === qz.ownerId) {
+            await deleteDoc(linkRef);
+          }
+        }
+      } catch {
+        // Non-blocking link index sync
+      }
+    }
+  }, []);
+
+  // Resolve direct public quiz link (/?q=..., /q/..., /?take=..., /?assessment=...) via Firestore
   useEffect(() => {
     if (!publicLinkCode) return;
     let cancelled = false;
@@ -203,23 +242,64 @@ function FrostQuizApp() {
 
     (async () => {
       try {
-        // 1. Try server link registry (resolves shortCode, longSlug, or quizId)
-        const res = await fetch(`/api/public/quiz/${encodeURIComponent(publicLinkCode)}`);
-        if (res.ok) {
-          const data = await res.json();
-          if (!cancelled && data?.quiz) {
-            setPublicQuiz(data.quiz);
-            setPublicLoading(false);
-            return;
+        const params = new URLSearchParams(window.location.search);
+        const assessmentHint = params.get('assessment');
+        const directId = assessmentHint || publicLinkCode;
+
+        // 1. Direct Firestore get by quizId (published quiz)
+        if (/^[a-zA-Z0-9_-]{1,128}$/.test(directId)) {
+          try {
+            const directSnap = await getDoc(doc(db, 'quizzes', directId));
+            if (!cancelled && directSnap.exists()) {
+              const qData = directSnap.data() as QuizDocument;
+              setPublicQuiz({
+                ...qData,
+                id: directSnap.id,
+                config: { ...DEFAULT_QUIZ_CONFIG, ...(qData.config || {}) },
+              });
+              setPublicLoading(false);
+              return;
+            }
+          } catch {}
+        }
+
+        // 2. Persistent Firestore /quizLinks/{code} lookup (resolves shortCode & longSlug on Netlify)
+        if (/^[a-zA-Z0-9_-]{1,160}$/.test(publicLinkCode)) {
+          try {
+            const linkSnap = await getDoc(doc(db, 'quizLinks', publicLinkCode));
+            const targetQuizId = linkSnap.exists() ? String(linkSnap.data()?.quizId || '') : '';
+            if (targetQuizId && /^[a-zA-Z0-9_-]{1,128}$/.test(targetQuizId)) {
+              const quizSnap = await getDoc(doc(db, 'quizzes', targetQuizId));
+              if (!cancelled && quizSnap.exists()) {
+                const qData = quizSnap.data() as QuizDocument;
+                setPublicQuiz({
+                  ...qData,
+                  id: quizSnap.id,
+                  config: { ...DEFAULT_QUIZ_CONFIG, ...(qData.config || {}) },
+                });
+                setPublicLoading(false);
+                return;
+              }
+            }
+          } catch {}
+        }
+
+        // 3. Fallback: local Express registry if running in Node dev mode
+        try {
+          const res = await fetch(`/api/public/quiz/${encodeURIComponent(publicLinkCode)}`);
+          if (res.ok) {
+            const data = await res.json();
+            if (!cancelled && data?.quiz) {
+              setPublicQuiz({
+                ...data.quiz,
+                config: { ...DEFAULT_QUIZ_CONFIG, ...(data.quiz.config || {}) },
+              });
+              setPublicLoading(false);
+              return;
+            }
           }
-        }
-        // 2. Fallback: direct Firestore get by quizId (published quiz)
-        const snap = await getDoc(doc(db, 'quizzes', publicLinkCode));
-        if (!cancelled && snap.exists()) {
-          setPublicQuiz({ ...(snap.data() as QuizDocument), id: snap.id });
-          setPublicLoading(false);
-          return;
-        }
+        } catch {}
+
         if (!cancelled) {
           setPublicError('This quiz link could not be found or has been unpublished by its creator.');
         }
@@ -237,42 +317,33 @@ function FrostQuizApp() {
     };
   }, [publicLinkCode]);
 
-  // Helper to persist a submission to Firestore (used by signed-in examinees & creator auto-sync)
-  const persistSubmissionToFirestore = useCallback(
-    async (sub: SubmissionDocument) => {
-      if (!auth.currentUser) return;
-      const path = `quizzes/${sub.quizId}/submissions`;
+
+
+  // Refresh all submissions across the creator's quizzes
+  const refreshSubmissions = useCallback(async (quizList: QuizDocument[], uid: string) => {
+    const allSubs: SubmissionDocument[] = [];
+    for (const qz of quizList) {
       try {
-        const ref = doc(db, path, sub.id);
-        await setDoc(ref, {
-          id: sub.id,
-          quizId: sub.quizId,
-          quizOwnerId: sub.quizOwnerId,
-          candidateName: (sub.candidateName || 'Candidate').trim().slice(0, 160) || 'Candidate',
-          candidateEmail: (sub.candidateEmail || 'candidate@frostquiz.local').trim().slice(0, 200) || 'candidate@frostquiz.local',
-          ...(sub.submittedByUid ? { submittedByUid: sub.submittedByUid } : {}),
-          answers: sub.answers || {},
-          grades: sub.grades || {},
-          score: Number(sub.score) || 0,
-          maxScore: Number(sub.maxScore) || 0,
-          percentage: Math.min(100, Math.max(0, Number(sub.percentage) || 0)),
-          passed: Boolean(sub.passed),
-          gradingStatus: sub.gradingStatus || 'auto_graded',
-          proctorWarningsCount: Math.max(0, Math.floor(Number(sub.proctorWarningsCount) || 0)),
-          proctorWarnings: (sub.proctorWarnings || []).slice(0, 150),
-          visitedSites: (sub.visitedSites || []).slice(0, 100),
-          audioTranscripts: (sub.audioTranscripts || []).slice(0, 150),
-          evidenceUrls: (sub.evidenceUrls || []).slice(0, 40),
-          timeSpentSeconds: Math.max(0, Math.floor(Number(sub.timeSpentSeconds) || 0)),
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
+        const sQuery = query(
+          collection(db, `quizzes/${qz.id}/submissions`),
+          where('quizOwnerId', '==', uid),
+          limit(100)
+        );
+        const sSnap = await getDocs(sQuery);
+        sSnap.docs.forEach((sd) => {
+          allSubs.push({ ...(sd.data() as SubmissionDocument), id: sd.id });
         });
-      } catch (err) {
-        console.warn('Submission Firestore sync note:', err);
+      } catch (subErr) {
+        console.warn('Sub load warning:', subErr);
       }
-    },
-    []
-  );
+    }
+    allSubs.sort((a, b) => {
+      const ta = new Date(a.createdAt || 0).getTime() || 0;
+      const tb = new Date(b.createdAt || 0).getTime() || 0;
+      return tb - ta;
+    });
+    setSubmissions(allSubs);
+  }, []);
 
   // Load creator quizzes, submissions, and Frost AI chat history from Firestore
   const loadCreatorWorkspace = useCallback(async (uid: string) => {
@@ -289,60 +360,24 @@ function FrostQuizApp() {
       });
       setQuizzes(loadedQuizzes);
 
-      // Register all published quizzes in server short/long link registry
-      loadedQuizzes.forEach((qz) => {
-        if (qz.status === 'published') {
-          fetch('/api/links/register', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ quiz: qz }),
-          }).catch(() => {});
-        }
-      });
-
-      // Pull submissions for each quiz
-      const allSubs: SubmissionDocument[] = [];
+      // Ensure published quizzes have /quizLinks entries synced once per browser cache
+      const linkCacheKey = `fq_synced_links_${uid}`;
+      let syncedMap: Record<string, string> = {};
+      try {
+        syncedMap = JSON.parse(localStorage.getItem(linkCacheKey) || '{}');
+      } catch {}
       for (const qz of loadedQuizzes) {
-        try {
-          const sQuery = query(
-            collection(db, `quizzes/${qz.id}/submissions`),
-            where('quizOwnerId', '==', uid),
-            limit(100)
-          );
-          const sSnap = await getDocs(sQuery);
-          sSnap.docs.forEach((sd) => {
-            allSubs.push({ ...(sd.data() as SubmissionDocument), id: sd.id });
-          });
-        } catch (subErr) {
-          console.warn('Sub load warning:', subErr);
+        const sig = `${qz.status}:${qz.shortCode}:${qz.longSlug}`;
+        if (qz.status === 'published' && syncedMap[qz.id] !== sig) {
+          syncQuizLinksToFirestore(qz);
+          syncedMap[qz.id] = sig;
         }
       }
-
-      // Sync any pending relayed submissions submitted while creator was away
       try {
-        const pendRes = await fetch(`/api/submissions/pending/${encodeURIComponent(uid)}`);
-        if (pendRes.ok) {
-          const pendData = await pendRes.json();
-          const pending: SubmissionDocument[] = pendData?.submissions || [];
-          const ackIds: string[] = [];
-          for (const pSub of pending) {
-            if (!allSubs.some((x) => x.id === pSub.id)) {
-              allSubs.unshift(pSub);
-              await persistSubmissionToFirestore(pSub);
-            }
-            ackIds.push(pSub.id);
-          }
-          if (ackIds.length > 0) {
-            fetch('/api/submissions/ack', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ ownerId: uid, submissionIds: ackIds }),
-            }).catch(() => {});
-          }
-        }
+        localStorage.setItem(linkCacheKey, JSON.stringify(syncedMap));
       } catch {}
 
-      setSubmissions(allSubs);
+      await refreshSubmissions(loadedQuizzes, uid);
 
       // Load Frost AI chat history
       try {
@@ -364,59 +399,63 @@ function FrostQuizApp() {
     } catch (err) {
       handleFirestoreError(err, OperationType.LIST, 'quizzes');
     }
-  }, [persistSubmissionToFirestore]);
+  }, [refreshSubmissions, syncQuizLinksToFirestore]);
 
   useEffect(() => {
     if (!authReady || !user) return;
     loadCreatorWorkspace(user.uid);
   }, [authReady, user, loadCreatorWorkspace]);
 
-  // Creator Live Proctoring & Instant Submission WebSocket Subscription
+  // Creator Live Proctoring Real-Time Firestore Subscription (works on Netlify without WebSockets)
   useEffect(() => {
     if (!authReady || !user) return;
-    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const ws = new WebSocket(`${proto}//${window.location.host}/ws/proctor`);
-    creatorWsRef.current = ws;
+    const liveQuery = query(
+      collection(db, 'liveSessions'),
+      where('ownerId', '==', user.uid),
+      limit(30)
+    );
+    const unsub = onSnapshot(
+      liveQuery,
+      (snapshot) => {
+        const now = Date.now();
+        const active: LiveProctorSession[] = [];
+        let sawNewSubmission = false;
 
-    ws.onopen = () => {
-      ws.send(JSON.stringify({ type: 'creator:subscribe', ownerId: user.uid }));
-    };
+        snapshot.docs.forEach((d) => {
+          const data = d.data() as LiveProctorSession;
+          const hbMs = new Date(data.lastHeartbeatAt || data.startedAt || 0).getTime();
+          const isStale = Number.isFinite(hbMs) && now - hbMs > 15 * 60_000;
+          const prevKnown = knownLiveSessionsRef.current.get(d.id);
 
-    ws.onmessage = (event) => {
-      try {
-        const msg = JSON.parse(event.data);
-        if (msg.type === 'proctor:sessions' && Array.isArray(msg.sessions)) {
-          setLiveSessions(msg.sessions);
-        } else if (msg.type === 'proctor:session_update' && msg.session) {
-          setLiveSessions((prev) => {
-            const exists = prev.some((s) => s.sessionId === msg.session.sessionId);
-            if (exists) {
-              return prev.map((s) =>
-                s.sessionId === msg.session.sessionId ? msg.session : s
-              );
+          if (data.status === 'submitted') {
+            if (prevKnown && prevKnown.status !== 'submitted') {
+              sawNewSubmission = true;
             }
-            return [msg.session, ...prev];
-          });
-        } else if (msg.type === 'proctor:session_removed' && msg.sessionId) {
-          setLiveSessions((prev) => prev.filter((s) => s.sessionId !== msg.sessionId));
-        } else if (msg.type === 'submission:new' && msg.submission) {
-          const incomingSub: SubmissionDocument = msg.submission;
-          setSubmissions((prev) =>
-            prev.some((s) => s.id === incomingSub.id) ? prev : [incomingSub, ...prev]
-          );
-          persistSubmissionToFirestore(incomingSub);
-          showToast(
-            `New submission received from ${incomingSub.candidateName} (${incomingSub.percentage}%)`
-          );
-        }
-      } catch {}
-    };
+            // Clean up finished session doc after transition
+            deleteDoc(doc(db, 'liveSessions', d.id)).catch(() => {});
+            return;
+          }
+          if (isStale) {
+            deleteDoc(doc(db, 'liveSessions', d.id)).catch(() => {});
+            return;
+          }
+          active.push({ ...data, sessionId: d.id });
+          knownLiveSessionsRef.current.set(d.id, data);
+        });
 
-    return () => {
-      ws.close();
-      creatorWsRef.current = null;
-    };
-  }, [authReady, user, persistSubmissionToFirestore, showToast]);
+        setLiveSessions(active);
+        if (sawNewSubmission && quizzesRef.current.length > 0) {
+          refreshSubmissions(quizzesRef.current, user.uid);
+          showToast('A candidate just submitted their proctored exam.');
+        }
+      },
+      (err) => {
+        console.warn('Live proctoring listener warning:', err);
+      }
+    );
+
+    return unsub;
+  }, [authReady, user, refreshSubmissions, showToast]);
 
   // Quiz CRUD Operations
   const handleCreateNewQuiz = (withSample = false) => {
@@ -488,12 +527,8 @@ function FrostQuizApp() {
         });
       }
 
-      // Sync short & long share links to server
-      await fetch('/api/links/register', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ quiz: cleanQuiz }),
-      }).catch(() => {});
+      // Sync persistent shortCode & longSlug in Firestore /quizLinks
+      await syncQuizLinksToFirestore(cleanQuiz);
 
       setQuizzes((prev) => {
         const exists = prev.some((q) => q.id === cleanQuiz.id);
@@ -512,9 +547,15 @@ function FrostQuizApp() {
 
   const handleDeleteQuiz = async (quizId: string) => {
     const path = `quizzes/${quizId}`;
+    const targetQuiz = quizzes.find((q) => q.id === quizId);
     try {
       await deleteDoc(doc(db, 'quizzes', quizId));
-      await fetch(`/api/links/${encodeURIComponent(quizId)}`, { method: 'DELETE' }).catch(() => {});
+      if (targetQuiz) {
+        const codes = Array.from(new Set([targetQuiz.shortCode, targetQuiz.longSlug].filter(Boolean)));
+        for (const code of codes) {
+          deleteDoc(doc(db, 'quizLinks', code)).catch(() => {});
+        }
+      }
       setQuizzes((prev) => prev.filter((q) => q.id !== quizId));
       setSubmissions((prev) => prev.filter((s) => s.quizId !== quizId));
       if (editingQuiz?.id === quizId) setEditingQuiz(null);
@@ -654,16 +695,22 @@ function FrostQuizApp() {
     showToast(`Imported ${questions.length} Frost AI questions into Quiz Builder.`);
   };
 
-  const handleProctorAction = (
+  const handleProctorAction = async (
     sessionId: string,
     action: 'warn' | 'terminate',
     message?: string
   ) => {
-    if (creatorWsRef.current && creatorWsRef.current.readyState === WebSocket.OPEN) {
-      creatorWsRef.current.send(
-        JSON.stringify({ type: 'creator:action', sessionId, action, message })
-      );
+    try {
+      await updateDoc(doc(db, 'liveSessions', sessionId), {
+        commandAction: action,
+        commandMessage: (message || 'Proctor notice received.').slice(0, 500),
+        commandNonce: Date.now(),
+        ...(action === 'terminate' ? { status: 'terminated' } : {}),
+        updatedAt: serverTimestamp(),
+      });
       showToast(action === 'warn' ? 'Live warning sent to candidate.' : 'Termination command sent.');
+    } catch {
+      showToast('Unable to send command to live session.');
     }
   };
 
@@ -715,11 +762,6 @@ function FrostQuizApp() {
       <ExamRunnerView
         quiz={publicQuiz}
         currentUid={user?.uid}
-        onSubmitted={async (sub) => {
-          if (auth.currentUser) {
-            await persistSubmissionToFirestore(sub);
-          }
-        }}
       />
     );
   }
@@ -733,8 +775,7 @@ function FrostQuizApp() {
         quiz={previewExamQuiz}
         currentUid={user?.uid}
         onExit={() => setPreviewExamQuiz(null)}
-        onSubmitted={async (sub) => {
-          await persistSubmissionToFirestore(sub);
+        onSubmitted={(sub) => {
           setSubmissions((prev) => (prev.some((s) => s.id === sub.id) ? prev : [sub, ...prev]));
         }}
       />
@@ -807,6 +848,9 @@ function FrostQuizApp() {
                     handleCreateNewQuiz(false);
                   } else {
                     setActiveTab(item.id);
+                    if ((item.id === 'analytics' || item.id === 'dashboard') && user && quizzes.length > 0) {
+                      refreshSubmissions(quizzes, user.uid);
+                    }
                   }
                 }}
                 className={`w-full flex items-center justify-between px-3.5 py-2.5 text-sm font-medium rounded-xl transition-all whitespace-nowrap ${
@@ -886,7 +930,12 @@ function FrostQuizApp() {
                 type="button"
                 onClick={() => {
                   if (item.id === 'builder' && !editingQuiz) handleCreateNewQuiz(false);
-                  else setActiveTab(item.id);
+                  else {
+                    setActiveTab(item.id);
+                    if ((item.id === 'analytics' || item.id === 'dashboard') && user && quizzes.length > 0) {
+                      refreshSubmissions(quizzes, user.uid);
+                    }
+                  }
                 }}
                 className={`px-2.5 py-1.5 text-xs font-medium rounded-lg whitespace-nowrap ${
                   activeTab === item.id

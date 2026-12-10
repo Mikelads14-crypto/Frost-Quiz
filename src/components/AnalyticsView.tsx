@@ -221,7 +221,8 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
           strictness: parentQuiz.config.aiGradingStrictness || 'balanced',
         }),
       });
-      const data = await res.json();
+      const raw = await res.text();
+      const data = raw ? JSON.parse(raw) : {};
       if (res.ok) {
         const earned = Number(data.earnedPoints) || 0;
         setDraftGrades((prev) => ({
@@ -237,6 +238,8 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
           },
         }));
       }
+    } catch {
+      // Non-fatal if Frost AI endpoint is unconfigured
     } finally {
       setAiGradingId(null);
     }

@@ -79,6 +79,50 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "userId", "title", "modelId", "messages", "createdAt", "updatedAt"]
+    },
+    "QuizLink": {
+      "title": "QuizLink",
+      "description": "Persistent public share code / slug resolver pointing to a published quiz ID.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "maxLength": 160, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "quizId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "quizId", "ownerId", "createdAt", "updatedAt"]
+    },
+    "LiveSession": {
+      "title": "LiveSession",
+      "description": "Real-time proctoring telemetry session and creator command channel.",
+      "type": "object",
+      "properties": {
+        "sessionId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "quizId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "quizTitle": { "type": "string", "maxLength": 240 },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "candidateName": { "type": "string", "maxLength": 160 },
+        "candidateEmail": { "type": "string", "format": "email", "maxLength": 200 },
+        "startedAt": { "type": "string", "maxLength": 64 },
+        "lastHeartbeatAt": { "type": "string", "maxLength": 64 },
+        "currentQuestionIndex": { "type": "integer" },
+        "totalQuestions": { "type": "integer" },
+        "elapsedSeconds": { "type": "integer" },
+        "warningsCount": { "type": "integer" },
+        "warnings": { "type": "array" },
+        "visitedSites": { "type": "array" },
+        "audioTranscripts": { "type": "array" },
+        "latestFaceFrame": { "type": "string", "maxLength": 250000 },
+        "latestScreenFrame": { "type": "string", "maxLength": 350000 },
+        "status": { "type": "string", "enum": ["active", "warning", "terminated", "submitted"] },
+        "commandAction": { "type": "string", "enum": ["none", "warn", "terminate"] },
+        "commandMessage": { "type": "string", "maxLength": 500 },
+        "commandNonce": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["sessionId", "quizId", "quizTitle", "ownerId", "candidateName", "candidateEmail", "startedAt", "lastHeartbeatAt", "currentQuestionIndex", "totalQuestions", "elapsedSeconds", "warningsCount", "warnings", "visitedSites", "audioTranscripts", "status", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -97,6 +141,14 @@
     "/users/{userId}/frostChats/{chatId}": {
       "schema": { "$ref": "#/entities/FrostChat" },
       "description": "User's private Frost AI chat and quiz-generation history."
+    },
+    "/quizLinks/{code}": {
+      "schema": { "$ref": "#/entities/QuizLink" },
+      "description": "Public share link shortCode/longSlug lookup mapping to a published quiz ID."
+    },
+    "/liveSessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/LiveSession" },
+      "description": "Real-time serverless proctoring sessions synced between candidate and creator."
     }
   }
 }

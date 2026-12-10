@@ -14,6 +14,8 @@ import {
   gradeQuestionAuto,
   roundScoreValue,
 } from '../data/questionTypes';
+import { doc, onSnapshot, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
+import { db } from '../firebase';
 import { QuestionInteractive } from './QuestionInteractive';
 import { generateSafeId, sanitizeRichHtml, stripHtmlToText } from '../utils/sanitize';
 import {
@@ -108,9 +110,11 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [timerPaused, setTimerPaused] = useState(false);
 
-  // Proctoring runtime state
+  // Proctoring runtime state (serverless Firestore real-time sync)
   const sessionIdRef = useRef<string>(generateSafeId('sess'));
-  const wsRef = useRef<WebSocket | null>(null);
+  const liveUnsubRef = useRef<(() => void) | null>(null);
+  const liveSessionActiveRef = useRef<boolean>(false);
+  const lastCommandNonceRef = useRef<number>(0);
   const faceVideoRef = useRef<HTMLVideoElement | null>(null);
   const screenVideoRef = useRef<HTMLVideoElement | null>(null);
   const faceStreamRef = useRef<MediaStream | null>(null);
@@ -175,57 +179,49 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
   const currentPageQuestions = pages[currentPage] || [];
 
   // Capture JPEG snapshot from a video element
-  const captureFrame = (videoEl: HTMLVideoElement | null, width = 360): string | null => {
+  const captureFrame = (videoEl: HTMLVideoElement | null, width = 320, quality = 0.5): string | null => {
     if (!videoEl || videoEl.readyState < 2 || videoEl.videoWidth === 0) return null;
     const ratio = videoEl.videoHeight / videoEl.videoWidth;
     const canvas = document.createElement('canvas');
     canvas.width = width;
-    canvas.height = Math.round(width * ratio);
+    canvas.height = Math.max(1, Math.round(width * ratio));
     const ctx = canvas.getContext('2d');
     if (!ctx) return null;
     ctx.drawImage(videoEl, 0, 0, canvas.width, canvas.height);
-    return canvas.toDataURL('image/jpeg', 0.6);
+    return canvas.toDataURL('image/jpeg', quality);
   };
 
   const uploadEvidenceSnapshot = async (kind: 'face' | 'screen', label: string) => {
-    const dataUrl = captureFrame(kind === 'face' ? faceVideoRef.current : screenVideoRef.current, 480);
-    if (!dataUrl) return null;
-    try {
-      const res = await fetch('/api/proctor/evidence', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ dataUrl }),
-      });
-      if (!res.ok) return null;
-      const data = await res.json();
-      const ref: EvidenceSnapshotRef = {
-        id: data.id,
-        kind,
-        url: data.url,
-        label,
-        timestamp: new Date().toISOString(),
-      };
-      setEvidenceUrls((prev) => [ref, ...prev].slice(0, 40));
-      return ref;
-    } catch {
-      return null;
-    }
+    const dataUrl = captureFrame(
+      kind === 'face' ? faceVideoRef.current : screenVideoRef.current,
+      320,
+      0.5
+    );
+    if (!dataUrl || dataUrl.length > 90_000) return null;
+    const ref: EvidenceSnapshotRef = {
+      id: generateSafeId('ev'),
+      kind,
+      url: dataUrl,
+      label,
+      timestamp: new Date().toISOString(),
+    };
+    setEvidenceUrls((prev) => [ref, ...prev].slice(0, 12));
+    return ref;
   };
 
   const cleanupProctoring = useCallback((submitted: boolean) => {
-    try {
-      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-        wsRef.current.send(
-          JSON.stringify({
-            type: 'student:leave',
-            sessionId: sessionIdRef.current,
-            submitted,
-          })
-        );
-        wsRef.current.close();
-      }
-    } catch {}
-    wsRef.current = null;
+    if (liveUnsubRef.current) {
+      liveUnsubRef.current();
+      liveUnsubRef.current = null;
+    }
+    if (liveSessionActiveRef.current) {
+      liveSessionActiveRef.current = false;
+      updateDoc(doc(db, 'liveSessions', sessionIdRef.current), {
+        status: submitted ? 'submitted' : 'terminated',
+        lastHeartbeatAt: new Date().toISOString(),
+        updatedAt: serverTimestamp(),
+      }).catch(() => {});
+    }
     faceStreamRef.current?.getTracks().forEach((t) => t.stop());
     screenStreamRef.current?.getTracks().forEach((t) => t.stop());
     faceStreamRef.current = null;
@@ -342,14 +338,36 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
         const prevAttempts = Number(localStorage.getItem(attemptKey) || '0');
         localStorage.setItem(attemptKey, String(prevAttempts + 1));
 
-        // 1. Relay immediately to creator via backend & WebSocket
-        await fetch('/api/submissions/relay', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ submission }),
-        }).catch(() => {});
+        // 1. Persist directly to Firestore so submissions work on Netlify without a Node server
+        try {
+          await setDoc(doc(db, `quizzes/${quiz.id}/submissions`, submission.id), {
+            id: submission.id,
+            quizId: submission.quizId,
+            quizOwnerId: submission.quizOwnerId,
+            candidateName: submission.candidateName.slice(0, 160),
+            candidateEmail: submission.candidateEmail.slice(0, 200),
+            ...(submission.submittedByUid ? { submittedByUid: submission.submittedByUid } : {}),
+            answers: submission.answers || {},
+            grades: submission.grades || {},
+            score: Number(submission.score) || 0,
+            maxScore: Number(submission.maxScore) || 0,
+            percentage: Math.min(100, Math.max(0, Number(submission.percentage) || 0)),
+            passed: Boolean(submission.passed),
+            gradingStatus: submission.gradingStatus || 'auto_graded',
+            proctorWarningsCount: Math.max(0, Math.floor(Number(submission.proctorWarningsCount) || 0)),
+            proctorWarnings: (submission.proctorWarnings || []).slice(0, 150),
+            visitedSites: (submission.visitedSites || []).slice(0, 100),
+            audioTranscripts: (submission.audioTranscripts || []).slice(0, 150),
+            evidenceUrls: (submission.evidenceUrls || []).slice(0, 12),
+            timeSpentSeconds: Math.max(0, Math.floor(Number(submission.timeSpentSeconds) || 0)),
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        } catch (fsErr) {
+          console.warn('Firestore submission write notice:', fsErr);
+        }
 
-        // 2. Callback to persist directly in Firestore if signed in
+        // 2. Notify parent workspace callback (updates local state immediately in preview)
         await onSubmitted?.(submission);
 
         cleanupProctoring(true);
@@ -412,11 +430,13 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
         evidenceId,
       };
 
-      const nextCount = warningsRef.current.length + 1;
-      setWarnings((prev) => [evt, ...prev]);
+      const nextWarnings = [evt, ...warningsRef.current].slice(0, 50);
+      const nextCount = nextWarnings.length;
+      setWarnings(nextWarnings);
 
+      const nextSites = siteInfo ? [siteInfo, ...visitedSitesRef.current].slice(0, 40) : visitedSitesRef.current;
       if (siteInfo) {
-        setVisitedSites((prev) => [siteInfo, ...prev]);
+        setVisitedSites(nextSites);
       }
 
       if (config.showWarningBannerToCandidate) {
@@ -424,17 +444,19 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
         setTimeout(() => setLiveBanner(null), 5000);
       }
 
-      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-        wsRef.current.send(
-          JSON.stringify({
-            type: 'student:frame',
-            sessionId: sessionIdRef.current,
-            warning: evt,
-            visitedSite: siteInfo,
-            faceFrame: captureFrame(faceVideoRef.current, 280),
-            screenFrame: captureFrame(screenVideoRef.current, 420),
-          })
-        );
+      if (liveSessionActiveRef.current) {
+        const faceFrame = captureFrame(faceVideoRef.current, 240, 0.45);
+        const screenFrame = captureFrame(screenVideoRef.current, 360, 0.45);
+        updateDoc(doc(db, 'liveSessions', sessionIdRef.current), {
+          warnings: nextWarnings,
+          warningsCount: nextCount,
+          visitedSites: nextSites,
+          status: 'warning',
+          ...(faceFrame && faceFrame.length < 200_000 ? { latestFaceFrame: faceFrame } : {}),
+          ...(screenFrame && screenFrame.length < 300_000 ? { latestScreenFrame: screenFrame } : {}),
+          lastHeartbeatAt: new Date().toISOString(),
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
       }
 
       if (nextCount >= config.maxProctorWarnings) {
@@ -586,15 +608,14 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
                     timestamp: new Date().toISOString(),
                     flagged: spoken.split(' ').length >= 3,
                   };
+                  const nextAudio = [entry, ...audioRef.current].slice(0, 50);
                   setAudioTranscripts((prev) => [entry, ...prev].slice(0, 120));
-                  if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-                    wsRef.current.send(
-                      JSON.stringify({
-                        type: 'student:frame',
-                        sessionId: sessionIdRef.current,
-                        audioTranscript: entry,
-                      })
-                    );
+                  if (liveSessionActiveRef.current) {
+                    updateDoc(doc(db, 'liveSessions', sessionIdRef.current), {
+                      audioTranscripts: nextAudio,
+                      lastHeartbeatAt: new Date().toISOString(),
+                      updatedAt: serverTimestamp(),
+                    }).catch(() => {});
                   }
                 }
               }
@@ -608,38 +629,61 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
         }
       }
 
-      // Connect live WebSocket to creator monitor
-      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const ws = new WebSocket(`${proto}//${window.location.host}/ws/proctor`);
-      wsRef.current = ws;
-      ws.onopen = () => {
-        ws.send(
-          JSON.stringify({
-            type: 'student:join',
-            sessionId: sessionIdRef.current,
-            quizId: quiz.id,
-            quizTitle: quiz.title,
-            ownerId: quiz.ownerId,
-            candidateName: candidateName.trim(),
-            candidateEmail: candidateEmail.trim(),
-            totalQuestions: pool.length,
+      // Register live proctoring session in Firestore (serverless & Netlify-compatible)
+      if (quiz.status === 'published') {
+        const sid = sessionIdRef.current;
+        const sessionRef = doc(db, 'liveSessions', sid);
+        const nowIso = new Date().toISOString();
+        setDoc(sessionRef, {
+          sessionId: sid,
+          quizId: quiz.id,
+          quizTitle: (quiz.title || 'Quiz').slice(0, 240),
+          ownerId: quiz.ownerId,
+          candidateName: (candidateName.trim() || 'Candidate').slice(0, 160),
+          candidateEmail: (candidateEmail.trim() || 'candidate@frostquiz.local').slice(0, 200),
+          startedAt: nowIso,
+          lastHeartbeatAt: nowIso,
+          currentQuestionIndex: 0,
+          totalQuestions: pool.length,
+          elapsedSeconds: 0,
+          warningsCount: 0,
+          warnings: [],
+          visitedSites: [],
+          audioTranscripts: [],
+          latestFaceFrame: '',
+          latestScreenFrame: '',
+          status: 'active',
+          commandAction: 'none',
+          commandMessage: '',
+          commandNonce: 0,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        })
+          .then(() => {
+            liveSessionActiveRef.current = true;
+            const unsub = onSnapshot(
+              sessionRef,
+              (snap) => {
+                if (!snap.exists()) return;
+                const data = snap.data() as any;
+                const nonce = Number(data?.commandNonce || 0);
+                if (nonce > lastCommandNonceRef.current) {
+                  lastCommandNonceRef.current = nonce;
+                  if (data.commandAction === 'warn' && data.commandMessage) {
+                    setLiveBanner(`Message from Proctor: ${data.commandMessage}`);
+                    setTimeout(() => setLiveBanner(null), 6000);
+                  } else if (data.commandAction === 'terminate' && config.allowCreatorLiveTerminate) {
+                    setExamLockedMessage('Session terminated live by the quiz creator.');
+                    finalizeSubmission(false);
+                  }
+                }
+              },
+              () => {}
+            );
+            liveUnsubRef.current = unsub;
           })
-        );
-      };
-      ws.onmessage = (event) => {
-        try {
-          const msg = JSON.parse(event.data);
-          if (msg.type === 'proctor:command') {
-            if (msg.action === 'warn') {
-              setLiveBanner(`Message from Proctor: ${msg.message}`);
-              setTimeout(() => setLiveBanner(null), 6000);
-            } else if (msg.action === 'terminate' && config.allowCreatorLiveTerminate) {
-              setExamLockedMessage('Session terminated live by the quiz creator.');
-              finalizeSubmission(false);
-            }
-          }
-        } catch {}
-      };
+          .catch(() => {});
+      }
     }
 
     setPhase('exam');
@@ -670,17 +714,17 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
     }, 1500);
 
     const timer = setInterval(() => {
-      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-        wsRef.current.send(
-          JSON.stringify({
-            type: 'student:frame',
-            sessionId: sessionIdRef.current,
-            currentQuestionIndex: currentPage,
-            elapsedSeconds: elapsedRef.current,
-            faceFrame: captureFrame(faceVideoRef.current, 260),
-            screenFrame: captureFrame(screenVideoRef.current, 420),
-          })
-        );
+      if (liveSessionActiveRef.current) {
+        const faceFrame = captureFrame(faceVideoRef.current, 240, 0.45);
+        const screenFrame = captureFrame(screenVideoRef.current, 360, 0.45);
+        updateDoc(doc(db, 'liveSessions', sessionIdRef.current), {
+          currentQuestionIndex: currentPage,
+          elapsedSeconds: elapsedRef.current,
+          ...(faceFrame && faceFrame.length < 200_000 ? { latestFaceFrame: faceFrame } : {}),
+          ...(screenFrame && screenFrame.length < 300_000 ? { latestScreenFrame: screenFrame } : {}),
+          lastHeartbeatAt: new Date().toISOString(),
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
       }
     }, intervalMs);
 
@@ -706,15 +750,14 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
             awaySeconds: awaySec,
             timestamp: new Date().toISOString(),
           };
-          setVisitedSites((prev) => [siteLog, ...prev]);
-          if (wsRef.current?.readyState === WebSocket.OPEN) {
-            wsRef.current.send(
-              JSON.stringify({
-                type: 'student:frame',
-                sessionId: sessionIdRef.current,
-                visitedSite: siteLog,
-              })
-            );
+          const nextSites = [siteLog, ...visitedSitesRef.current].slice(0, 40);
+          setVisitedSites(nextSites);
+          if (liveSessionActiveRef.current) {
+            updateDoc(doc(db, 'liveSessions', sessionIdRef.current), {
+              visitedSites: nextSites,
+              lastHeartbeatAt: new Date().toISOString(),
+              updatedAt: serverTimestamp(),
+            }).catch(() => {});
           }
         }
       }
