@@ -7,6 +7,8 @@ interface FrostLogoProps {
   badge?: string;
 }
 
+const ARM_ANGLES = [0, 60, 120, 180, 240, 300] as const;
+
 export const FrostLogo: React.FC<FrostLogoProps> = ({
   size = 'md',
   showWordmark = true,
@@ -30,10 +32,10 @@ export const FrostLogo: React.FC<FrostLogoProps> = ({
 
   return (
     <div className={`inline-flex items-center gap-2.5 select-none ${className}`}>
-      {/* Precision Geometric Glacial Emblem */}
+      {/* Precision 6-Fold Crystalline Snowflake Emblem */}
       <div
         style={{ width: iconSize, height: iconSize }}
-        className="relative shrink-0 flex items-center justify-center rounded-xl overflow-hidden shadow-sm shadow-sky-500/20 group"
+        className="relative shrink-0 flex items-center justify-center rounded-xl overflow-hidden shadow-sm shadow-sky-500/25 group"
       >
         <svg
           viewBox="0 0 48 48"
@@ -42,45 +44,33 @@ export const FrostLogo: React.FC<FrostLogoProps> = ({
           className="w-full h-full transform transition-transform duration-300 group-hover:scale-105"
         >
           <defs>
-            {/* Ambient Background Gradient */}
-            <linearGradient id="fqBgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-              <stop offset="0%" stopColor="#0284c7" />
-              <stop offset="45%" stopColor="#0369a1" />
-              <stop offset="100%" stopColor="#075985" />
+            <linearGradient id="fqSnowBg" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stopColor="#0ea5e9" />
+              <stop offset="48%" stopColor="#0284c7" />
+              <stop offset="100%" stopColor="#0c4a6e" />
             </linearGradient>
 
-            {/* Northern Aurora Ice Shard Gradient */}
-            <linearGradient id="fqShardTop" x1="0%" y1="0%" x2="100%" y2="100%">
-              <stop offset="0%" stopColor="#e0f2fe" stopOpacity="0.95" />
-              <stop offset="50%" stopColor="#7dd3fc" stopOpacity="0.85" />
-              <stop offset="100%" stopColor="#38bdf8" stopOpacity="0.4" />
+            <radialGradient id="fqSnowAura" cx="50%" cy="50%" r="55%">
+              <stop offset="0%" stopColor="#e0f2fe" stopOpacity="0.32" />
+              <stop offset="100%" stopColor="#0284c7" stopOpacity="0" />
+            </radialGradient>
+
+            <linearGradient id="fqCrystalArm" x1="24" y1="6" x2="24" y2="42" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stopColor="#ffffff" />
+              <stop offset="50%" stopColor="#e0f2fe" />
+              <stop offset="100%" stopColor="#bae6fd" />
             </linearGradient>
 
-            <linearGradient id="fqShardRight" x1="0%" y1="0%" x2="100%" y2="100%">
-              <stop offset="0%" stopColor="#38bdf8" />
-              <stop offset="100%" stopColor="#0284c7" />
-            </linearGradient>
-
-            <linearGradient id="fqShardLeft" x1="100%" y1="0%" x2="0%" y2="100%">
-              <stop offset="0%" stopColor="#bae6fd" />
-              <stop offset="100%" stopColor="#0ea5e9" />
-            </linearGradient>
-
-            <linearGradient id="fqCore" x1="0%" y1="0%" x2="0%" y2="100%">
-              <stop offset="0%" stopColor="#ffffff" stopOpacity="0.9" />
-              <stop offset="100%" stopColor="#38bdf8" stopOpacity="0.3" />
-            </linearGradient>
-
-            {/* Specular Rim Filter */}
-            <filter id="fqGlow" x="-20%" y="-20%" width="140%" height="140%">
-              <feDropShadow dx="0" dy="1" stdDeviation="1.5" floodColor="#38bdf8" floodOpacity="0.4" />
+            <filter id="fqSnowGlow" x="-20%" y="-20%" width="140%" height="140%">
+              <feDropShadow dx="0" dy="0.8" stdDeviation="1.2" floodColor="#bae6fd" floodOpacity="0.5" />
             </filter>
           </defs>
 
-          {/* Chamfered Outer Frosted Hex Shield */}
-          <rect width="48" height="48" rx="12" fill="url(#fqBgGrad)" />
+          {/* Rounded Arctic Shield Tile */}
+          <rect width="48" height="48" rx="12" fill="url(#fqSnowBg)" />
+          <circle cx="24" cy="24" r="20" fill="url(#fqSnowAura)" />
 
-          {/* Inner Specular Border Highlight */}
+          {/* Subtle Inner Rim */}
           <rect
             x="1"
             y="1"
@@ -92,62 +82,57 @@ export const FrostLogo: React.FC<FrostLogoProps> = ({
             fill="none"
           />
 
-          {/* Faceted Crystalline Snowflake Star */}
-          <g filter="url(#fqGlow)">
-            {/* Top North Facet */}
-            <path
-              d="M24 7L28 17L24 21L20 17L24 7Z"
-              fill="url(#fqShardTop)"
-            />
-            {/* Bottom South Facet */}
-            <path
-              d="M24 41L20 31L24 27L28 31L24 41Z"
-              fill="url(#fqShardRight)"
-              opacity="0.9"
-            />
-            {/* East Facet */}
-            <path
-              d="M41 24L31 28L27 24L31 20L41 24Z"
-              fill="url(#fqShardRight)"
-            />
-            {/* West Facet */}
-            <path
-              d="M7 24L17 20L21 24L17 28L7 24Z"
-              fill="url(#fqShardLeft)"
-            />
+          {/* 6-Fold Symmetrical Dendritic Snowflake */}
+          <g filter="url(#fqSnowGlow)">
+            {ARM_ANGLES.map((angle) => (
+              <g key={angle} transform={`rotate(${angle} 24 24)`}>
+                {/* Primary Spine */}
+                <line
+                  x1="24"
+                  y1="24"
+                  x2="24"
+                  y2="7.2"
+                  stroke="url(#fqCrystalArm)"
+                  strokeWidth="2.1"
+                  strokeLinecap="round"
+                />
+                {/* Outer V-Chevron Branches */}
+                <path
+                  d="M19.5 13.4L24 9.5L28.5 13.4"
+                  stroke="#ffffff"
+                  strokeWidth="1.8"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+                {/* Inner V-Chevron Branches */}
+                <path
+                  d="M20.3 18.2L24 14.9L27.7 18.2"
+                  stroke="#bae6fd"
+                  strokeWidth="1.55"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+                {/* Crystalline Tip Diamond */}
+                <path
+                  d="M24 5.4L25.6 7.4L24 9.2L22.4 7.4Z"
+                  fill="#ffffff"
+                />
+              </g>
+            ))}
 
-            {/* Diagonals / Refraction Shards */}
-            <path
-              d="M36 12L28 18L24 24L30 20L36 12Z"
-              fill="#7dd3fc"
-              opacity="0.85"
+            {/* Central Hexagonal Crystal Plate */}
+            <polygon
+              points="24,18.2 29,21.1 29,26.9 24,29.8 19,26.9 19,21.1"
+              fill="rgba(12, 74, 110, 0.65)"
+              stroke="#ffffff"
+              strokeWidth="1.4"
+              strokeLinejoin="round"
             />
-            <path
-              d="M12 36L20 30L24 24L18 28L12 36Z"
-              fill="#0284c7"
-              opacity="0.75"
-            />
-            <path
-              d="M12 12L20 18L24 24L18 20L12 12Z"
+            <polygon
+              points="24,21 26.6,22.5 26.6,25.5 24,27 21.4,25.5 21.4,22.5"
               fill="#e0f2fe"
-              opacity="0.9"
             />
-            <path
-              d="M36 36L28 30L24 24L30 28L36 36Z"
-              fill="#0369a1"
-              opacity="0.8"
-            />
-
-            {/* Central Diamond Crystal Node */}
-            <path
-              d="M24 19L29 24L24 29L19 24L24 19Z"
-              fill="url(#fqCore)"
-              stroke="rgba(255,255,255,0.8)"
-              strokeWidth="1"
-            />
-
-            {/* Core Specular Star Center */}
-            <circle cx="24" cy="24" r="2" fill="#ffffff" />
+            <circle cx="24" cy="24" r="1.4" fill="#ffffff" />
           </g>
         </svg>
       </div>

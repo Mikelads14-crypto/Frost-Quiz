@@ -6,6 +6,7 @@ import {
 } from '../types';
 import { roundScoreValue } from '../data/questionTypes';
 import { stripHtmlToText } from '../utils/sanitize';
+import { auth } from '../firebase';
 import {
   ResponsiveContainer,
   BarChart,
@@ -206,9 +207,13 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
 
     setAiGradingId(questionId);
     try {
+      const token = await auth.currentUser?.getIdToken().catch(() => '');
       const res = await fetch('/api/frost/grade', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
         body: JSON.stringify({
           modelId: parentQuiz.config.aiGradingModel || 'frost-1.5',
           questionPrompt: stripHtmlToText(q.promptHtml),
@@ -263,7 +268,9 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
         ? roundScoreValue(maxSum, parentQuiz.config)
         : Math.round(maxSum * 100) / 100;
       const pct =
-        finalMax > 0 ? Math.min(100, Math.round((finalScore / finalMax) * 10000) / 100) : 0;
+        finalMax > 0
+          ? Math.max(0, Math.min(100, Math.round((finalScore / finalMax) * 10000) / 100))
+          : 0;
       const passThreshold = parentQuiz?.config.passingScorePercent ?? 60;
 
       const updated: SubmissionDocument = {
@@ -330,7 +337,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
             aria-label="Filter analytics by quiz"
             value={selectedQuizId}
             onChange={(e) => onSelectQuizId(e.target.value)}
-            className="px-3.5 py-2 text-sm font-medium bg-white/75 dark:bg-slate-950/60 backdrop-blur-md border border-slate-200/80 dark:border-slate-700/70 rounded-xl min-w-[220px] focus:outline-none focus:ring-2 focus:ring-sky-500/30"
+            className="px-3.5 py-2 text-sm font-medium bg-white/75 dark:bg-slate-950/60 backdrop-blur-md border border-slate-200/80 dark:border-slate-700/70 rounded-xl w-full sm:w-auto sm:min-w-[220px] focus:outline-none focus:ring-2 focus:ring-sky-500/30"
           >
             <option value="all">All Quizzes ({quizzes.length})</option>
             {quizzes.map((q) => (
@@ -522,7 +529,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
       {/* Submissions Table with Search & Filters */}
       <div className="fq-frost rounded-2xl overflow-hidden">
         <div className="p-4 border-b border-slate-200/60 dark:border-slate-800/70 flex flex-wrap items-center justify-between gap-3">
-          <div className="fq-frost-soft flex items-center gap-1 p-1 rounded-xl">
+          <div className="fq-frost-soft flex flex-wrap items-center gap-1 p-1 rounded-xl">
             {(
               [
                 { id: 'all', label: 'All Results' },
@@ -545,14 +552,14 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
             ))}
           </div>
 
-          <div className="relative">
+          <div className="relative w-full sm:w-auto">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search candidate name or email..."
-              className="pl-9 pr-3.5 py-1.5 text-xs bg-white/75 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-700/70 rounded-xl w-64 focus:outline-none focus:ring-2 focus:ring-sky-500/30"
+              className="pl-9 pr-3.5 py-1.5 text-xs bg-white/75 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-700/70 rounded-xl w-full sm:w-64 focus:outline-none focus:ring-2 focus:ring-sky-500/30"
             />
           </div>
         </div>
@@ -663,16 +670,16 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
 
       {/* SUBMISSION INSPECTOR MODAL: MANUAL/AI GRADING + FULL PROCTOR EVIDENCE */}
       {inspectingSub && (
-        <div className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="fq-frost rounded-2xl w-full max-w-5xl max-h-[90vh] flex flex-col overflow-hidden">
+        <div className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-sm flex items-center justify-center p-2.5 sm:p-4">
+          <div className="fq-frost rounded-2xl w-full max-w-5xl max-h-[92vh] flex flex-col overflow-hidden">
             {/* Modal Header */}
-            <div className="px-6 py-4 border-b border-slate-200/60 dark:border-slate-800/70 flex items-center justify-between gap-4">
-              <div>
-                <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+            <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-slate-200/60 dark:border-slate-800/70 flex items-start sm:items-center justify-between gap-3">
+              <div className="min-w-0">
+                <h3 className="text-base font-semibold text-slate-900 dark:text-white truncate">
                   {inspectingSub.candidateName} &middot; {inspectedQuiz?.title || 'Submission'}
                 </h3>
-                <div className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-2 mt-0.5">
-                  <span>{inspectingSub.candidateEmail}</span>
+                <div className="text-xs text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-2 mt-0.5">
+                  <span className="truncate">{inspectingSub.candidateEmail}</span>
                   <span aria-hidden="true">&middot;</span>
                   <span className="font-mono tabular-nums">
                     Score: {inspectingSub.score}/{inspectingSub.maxScore} ({inspectingSub.percentage}%)
@@ -686,19 +693,19 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
               <button
                 type="button"
                 onClick={() => setInspectingSub(null)}
-                className="p-2 text-slate-400 hover:text-slate-700 dark:hover:text-white rounded-xl"
+                className="p-2 text-slate-400 hover:text-slate-700 dark:hover:text-white rounded-xl shrink-0"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
             {/* Inspector Tabs */}
-            <div className="px-6 py-3 border-b border-slate-200/50 dark:border-slate-800/60 flex items-center justify-between gap-4">
-              <div className="fq-frost-soft inline-flex items-center gap-1 p-1 rounded-xl">
+            <div className="px-4 sm:px-6 py-3 border-b border-slate-200/50 dark:border-slate-800/60 flex flex-wrap items-center justify-between gap-3">
+              <div className="fq-frost-soft inline-flex flex-wrap items-center gap-1 p-1 rounded-xl">
                 <button
                   type="button"
                   onClick={() => setInspectTab('grading')}
-                  className={`px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors ${
+                  className={`px-3 sm:px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors ${
                     inspectTab === 'grading'
                       ? 'bg-white dark:bg-slate-800/90 text-slate-900 dark:text-white shadow-sm'
                       : 'text-slate-600 dark:text-slate-400'
@@ -709,7 +716,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setInspectTab('proctoring')}
-                  className={`px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors ${
+                  className={`px-3 sm:px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors ${
                     inspectTab === 'proctoring'
                       ? 'bg-white dark:bg-slate-800/90 text-slate-900 dark:text-white shadow-sm'
                       : 'text-slate-600 dark:text-slate-400'
@@ -733,7 +740,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
             </div>
 
             {/* Modal Content */}
-            <div className="p-6 overflow-y-auto flex-1 space-y-5">
+            <div className="p-4 sm:p-6 overflow-y-auto flex-1 space-y-5">
               {inspectTab === 'grading' ? (
                 <div className="space-y-4">
                   {(inspectedQuiz?.questions || []).map((q, idx) => {

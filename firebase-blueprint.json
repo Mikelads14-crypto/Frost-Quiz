@@ -19,7 +19,7 @@
     },
     "Quiz": {
       "title": "Quiz",
-      "description": "A quiz containing rich-text questions across 40 question types and 120 configuration settings.",
+      "description": "A quiz containing rich-text questions across 40 question types and 130 configuration settings.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -30,7 +30,7 @@
         "longSlug": { "type": "string", "maxLength": 160, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "status": { "type": "string", "enum": ["draft", "published", "archived"] },
         "questions": { "type": "array", "description": "Up to 200 question objects." },
-        "config": { "type": "object", "description": "120 typed configuration settings." },
+        "config": { "type": "object", "description": "130 typed configuration settings." },
         "totalPoints": { "type": "number" },
         "submissionCount": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -147,7 +147,7 @@
     },
     "/quizzes/{quizId}": {
       "schema": { "$ref": "#/entities/Quiz" },
-      "description": "Creator-owned quizzes containing questions and 120 config settings."
+      "description": "Creator-owned quizzes containing questions and 130 config settings."
     },
     "/quizzes/{quizId}/submissions/{submissionId}": {
       "schema": { "$ref": "#/entities/Submission" },

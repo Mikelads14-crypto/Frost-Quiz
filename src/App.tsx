@@ -25,7 +25,7 @@ import {
   SubmissionDocument,
   UserProfileRecord,
 } from './types';
-import { DEFAULT_QUIZ_CONFIG } from './data/quizConfigs';
+import { DEFAULT_QUIZ_CONFIG, TOTAL_CONFIG_COUNT } from './data/quizConfigs';
 import { createDefaultQuestion } from './data/questionTypes';
 import { generateSafeId, slugifyTitle } from './utils/sanitize';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -37,8 +37,8 @@ import { LiveProctoringView } from './components/LiveProctoringView';
 import { AnalyticsView } from './components/AnalyticsView';
 import { AdminConsoleView } from './components/AdminConsoleView';
 import { FrostLogo } from './components/FrostLogo';
+import { useOnlineStatus } from './hooks/useOnlineStatus';
 import {
-  Snowflake,
   LayoutDashboard,
   FileText,
   Plus,
@@ -54,11 +54,87 @@ import {
   Trash2,
   Sliders,
   ShieldCheck,
+  Menu,
+  X,
+  Wifi,
+  WifiOff,
+  RefreshCw,
 } from 'lucide-react';
 
 const ADMIN_EMAIL = 'mikelads14@gmail.com';
 
 type WorkspaceTab = 'dashboard' | 'quizzes' | 'builder' | 'frost_ai' | 'proctoring' | 'analytics' | 'admin';
+
+interface PendingQuizOp {
+  quizId: string;
+  type: 'upsert' | 'delete';
+  quiz?: QuizDocument;
+  updatedAt: number;
+}
+
+function isOfflineOrNetworkError(err: unknown): boolean {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return true;
+  const msg =
+    err instanceof Error
+      ? `${err.message} ${(err as { code?: string }).code || ''}`
+      : String(err || '');
+  return /offline|unavailable|network|failed to get|client is offline|ERR_INTERNET/i.test(msg);
+}
+
+function readLocalJson<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeLocalJson(key: string, value: unknown): void {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function toMs(val: unknown): number {
+  if (!val) return 0;
+  if (typeof val === 'number') return Number.isFinite(val) ? val : 0;
+  if (typeof val === 'string') {
+    const t = new Date(val).getTime();
+    return Number.isFinite(t) ? t : 0;
+  }
+  if (typeof val === 'object') {
+    const obj = val as { toDate?: () => Date; seconds?: number };
+    if (typeof obj.toDate === 'function') {
+      const t = obj.toDate().getTime();
+      return Number.isFinite(t) ? t : 0;
+    }
+    if (typeof obj.seconds === 'number') {
+      return obj.seconds * 1000;
+    }
+  }
+  return 0;
+}
+
+function mergeQuizzesWithPending(remote: QuizDocument[], pending: PendingQuizOp[]): QuizDocument[] {
+  if (pending.length === 0) return remote;
+  const map = new Map<string, QuizDocument>();
+  remote.forEach((q) => map.set(q.id, q));
+  for (const op of pending) {
+    if (op.type === 'delete') {
+      map.delete(op.quizId);
+    } else if (op.type === 'upsert' && op.quiz) {
+      map.set(op.quizId, op.quiz);
+    }
+  }
+  return Array.from(map.values()).sort((a, b) => {
+    const ta = toMs(b.updatedAt || b.createdAt);
+    const tb = toMs(a.updatedAt || a.createdAt);
+    return ta - tb;
+  });
+}
 
 function getIncomingQuizCodeFromUrl(): string | null {
   const params = new URLSearchParams(window.location.search);
@@ -158,18 +234,36 @@ function FrostQuizApp() {
     user?.email?.toLowerCase() === ADMIN_EMAIL && user?.emailVerified
   );
 
-  // UI feedback
+  // UI feedback & connectivity
+  const isOnline = useOnlineStatus();
   const [savingQuiz, setSavingQuiz] = useState(false);
+  const [syncingOffline, setSyncingOffline] = useState(false);
+  const [pendingOpsCount, setPendingOpsCount] = useState(0);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [copiedQuizId, setCopiedQuizId] = useState<string | null>(null);
 
   const quizzesRef = useRef<QuizDocument[]>([]);
   quizzesRef.current = quizzes;
   const knownLiveSessionsRef = useRef<Map<string, LiveProctorSession>>(new Map());
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const showToast = useCallback((msg: string) => {
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
     setToast(msg);
-    setTimeout(() => setToast(null), 3500);
+    toastTimerRef.current = setTimeout(() => {
+      setToast(null);
+      toastTimerRef.current = null;
+    }, 3500);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
   }, []);
 
   // Apply dark mode class on <html>
@@ -187,6 +281,7 @@ function FrostQuizApp() {
         const isAdminUser = Boolean(
           u.email?.toLowerCase() === ADMIN_EMAIL && u.emailVerified
         );
+        if (typeof navigator !== 'undefined' && !navigator.onLine) return;
         // Ensure private user profile doc exists in Firestore & sync admin privileges
         const profileRef = doc(db, 'users', u.uid);
         try {
@@ -226,6 +321,38 @@ function FrostQuizApp() {
     });
     return unsub;
   }, []);
+
+  // Automatically sync server Gemini API key to Firestore /systemConfig/ai when Super Admin is online
+  useEffect(() => {
+    if (!authReady || !user || !isAdmin || !isOnline) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const token = await user.getIdToken();
+        const res = await fetch('/api/frost/ai-sync-key', {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (!cancelled && data?.configured && data?.geminiApiKey) {
+          await setDoc(
+            doc(db, 'systemConfig', 'ai'),
+            {
+              id: 'ai',
+              geminiApiKey: String(data.geminiApiKey).trim(),
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true }
+          );
+        }
+      } catch {
+        // Non-blocking on static Netlify host where /api/frost/ai-sync-key is unavailable
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, user, isAdmin, isOnline]);
 
   // Sync shortCode & longSlug to Firestore /quizLinks/{code} so links work permanently on Netlify
   const syncQuizLinksToFirestore = useCallback(async (qz: QuizDocument) => {
@@ -269,6 +396,12 @@ function FrostQuizApp() {
     let cancelled = false;
     setPublicLoading(true);
     setPublicError(null);
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setPublicError('You are currently offline. An active internet connection is required to start and finish exams.');
+      setPublicLoading(false);
+      return;
+    }
 
     (async () => {
       try {
@@ -331,11 +464,19 @@ function FrostQuizApp() {
         } catch {}
 
         if (!cancelled) {
-          setPublicError('This quiz link could not be found or has been unpublished by its creator.');
+          setPublicError(
+            !navigator.onLine
+              ? 'You are currently offline. An active internet connection is required to start and finish exams.'
+              : 'This quiz link could not be found or has been unpublished by its creator.'
+          );
         }
       } catch {
         if (!cancelled) {
-          setPublicError('Unable to load this quiz link. Please ask the creator to verify it is published.');
+          setPublicError(
+            !navigator.onLine
+              ? 'You are currently offline. An active internet connection is required to start and finish exams.'
+              : 'Unable to load this quiz link. Please ask the creator to verify it is published.'
+          );
         }
       } finally {
         if (!cancelled) setPublicLoading(false);
@@ -367,20 +508,34 @@ function FrostQuizApp() {
         console.warn('Sub load warning:', subErr);
       }
     }
-    allSubs.sort((a, b) => {
-      const ta = new Date(a.createdAt || 0).getTime() || 0;
-      const tb = new Date(b.createdAt || 0).getTime() || 0;
-      return tb - ta;
-    });
+    allSubs.sort((a, b) => toMs(b.createdAt) - toMs(a.createdAt));
     setSubmissions(allSubs);
   }, []);
 
-  // Load creator quizzes, submissions, and Frost AI chat history from Firestore
+  // Load creator quizzes, submissions, and Frost AI chat history (with offline localStorage cache)
   const loadCreatorWorkspace = useCallback(async (uid: string) => {
+    const quizCacheKey = `fq_quizzes_cache_${uid}`;
+    const pendingOpsKey = `fq_pending_quiz_ops_${uid}`;
+    const chatsCacheKey = `fq_chats_cache_${uid}`;
+    const pendingOps = readLocalJson<PendingQuizOp[]>(pendingOpsKey, []);
+    setPendingOpsCount(pendingOps.length);
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      const cachedQuizzes = mergeQuizzesWithPending(
+        readLocalJson<QuizDocument[]>(quizCacheKey, []),
+        pendingOps
+      );
+      const cachedChats = readLocalJson<FrostChatThread[]>(chatsCacheKey, []);
+      setQuizzes(cachedQuizzes);
+      setFrostThreads(cachedChats);
+      if (cachedChats.length > 0) setActiveFrostThreadId((prev) => prev || cachedChats[0].id);
+      return;
+    }
+
     try {
       const qQuery = query(collection(db, 'quizzes'), where('ownerId', '==', uid), limit(60));
       const qSnap = await getDocs(qQuery);
-      const loadedQuizzes: QuizDocument[] = qSnap.docs.map((d) => {
+      const remoteQuizzes: QuizDocument[] = qSnap.docs.map((d) => {
         const data = d.data() as QuizDocument;
         return {
           ...data,
@@ -388,7 +543,9 @@ function FrostQuizApp() {
           config: { ...DEFAULT_QUIZ_CONFIG, ...(data.config || {}) },
         };
       });
-      setQuizzes(loadedQuizzes);
+      const mergedQuizzes = mergeQuizzesWithPending(remoteQuizzes, pendingOps);
+      setQuizzes(mergedQuizzes);
+      writeLocalJson(quizCacheKey, mergedQuizzes);
 
       // Ensure published quizzes have /quizLinks entries synced once per browser cache
       const linkCacheKey = `fq_synced_links_${uid}`;
@@ -396,7 +553,7 @@ function FrostQuizApp() {
       try {
         syncedMap = JSON.parse(localStorage.getItem(linkCacheKey) || '{}');
       } catch {}
-      for (const qz of loadedQuizzes) {
+      for (const qz of mergedQuizzes) {
         const sig = `${qz.status}:${qz.shortCode}:${qz.longSlug}`;
         if (qz.status === 'published' && syncedMap[qz.id] !== sig) {
           syncQuizLinksToFirestore(qz);
@@ -407,7 +564,7 @@ function FrostQuizApp() {
         localStorage.setItem(linkCacheKey, JSON.stringify(syncedMap));
       } catch {}
 
-      await refreshSubmissions(loadedQuizzes, uid);
+      await refreshSubmissions(mergedQuizzes, uid);
 
       // Load Frost AI chat history
       try {
@@ -422,12 +579,28 @@ function FrostQuizApp() {
           id: cd.id,
         }));
         setFrostThreads(chats);
-        if (chats.length > 0) setActiveFrostThreadId(chats[0].id);
+        writeLocalJson(chatsCacheKey, chats);
+        if (chats.length > 0) setActiveFrostThreadId((prev) => prev || chats[0].id);
       } catch (chatErr) {
-        handleFirestoreError(chatErr, OperationType.LIST, `users/${uid}/frostChats`);
+        if (isOfflineOrNetworkError(chatErr)) {
+          const cachedChats = readLocalJson<FrostChatThread[]>(chatsCacheKey, []);
+          setFrostThreads(cachedChats);
+        } else {
+          handleFirestoreError(chatErr, OperationType.LIST, `users/${uid}/frostChats`);
+        }
       }
     } catch (err) {
-      handleFirestoreError(err, OperationType.LIST, 'quizzes');
+      if (isOfflineOrNetworkError(err)) {
+        const cachedQuizzes = mergeQuizzesWithPending(
+          readLocalJson<QuizDocument[]>(quizCacheKey, []),
+          pendingOps
+        );
+        const cachedChats = readLocalJson<FrostChatThread[]>(chatsCacheKey, []);
+        setQuizzes(cachedQuizzes);
+        setFrostThreads(cachedChats);
+      } else {
+        handleFirestoreError(err, OperationType.LIST, 'quizzes');
+      }
     }
   }, [refreshSubmissions, syncQuizLinksToFirestore]);
 
@@ -435,6 +608,96 @@ function FrostQuizApp() {
     if (!authReady || !user) return;
     loadCreatorWorkspace(user.uid);
   }, [authReady, user, loadCreatorWorkspace]);
+
+  // Flush queued offline quiz creations, edits, and deletions whenever internet returns
+  const syncPendingOfflineQuizzes = useCallback(async () => {
+    if (!user || !isOnline || syncingOffline) return;
+    const pendingOpsKey = `fq_pending_quiz_ops_${user.uid}`;
+    const quizCacheKey = `fq_quizzes_cache_${user.uid}`;
+    const queue = readLocalJson<PendingQuizOp[]>(pendingOpsKey, []);
+    if (queue.length === 0) {
+      setPendingOpsCount(0);
+      return;
+    }
+
+    setSyncingOffline(true);
+    const remaining: PendingQuizOp[] = [];
+    let syncedCount = 0;
+
+    for (const op of queue) {
+      try {
+        if (op.type === 'delete') {
+          await deleteDoc(doc(db, 'quizzes', op.quizId));
+          if (op.quiz) {
+            const codes = Array.from(new Set([op.quiz.shortCode, op.quiz.longSlug].filter(Boolean)));
+            for (const code of codes) {
+              deleteDoc(doc(db, 'quizLinks', code)).catch(() => {});
+            }
+          }
+          syncedCount++;
+        } else if (op.type === 'upsert' && op.quiz) {
+          const qz = op.quiz;
+          const ref = doc(db, 'quizzes', qz.id);
+          let docExists = false;
+          try {
+            const snap = await getDoc(ref);
+            docExists = snap.exists();
+          } catch {
+            docExists = false;
+          }
+          if (docExists) {
+            await updateDoc(ref, {
+              title: qz.title,
+              description: qz.description,
+              shortCode: qz.shortCode,
+              longSlug: qz.longSlug,
+              status: qz.status,
+              questions: qz.questions.slice(0, 200),
+              config: qz.config,
+              totalPoints: qz.totalPoints,
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            await setDoc(ref, {
+              id: qz.id,
+              ownerId: user.uid,
+              title: qz.title,
+              description: qz.description,
+              shortCode: qz.shortCode,
+              longSlug: qz.longSlug,
+              status: qz.status,
+              questions: qz.questions.slice(0, 200),
+              config: qz.config,
+              totalPoints: qz.totalPoints,
+              submissionCount: qz.submissionCount || 0,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+          await syncQuizLinksToFirestore(qz);
+          syncedCount++;
+        }
+      } catch (err) {
+        if (isOfflineOrNetworkError(err)) {
+          remaining.push(op);
+        }
+      }
+    }
+
+    writeLocalJson(pendingOpsKey, remaining);
+    writeLocalJson(quizCacheKey, quizzesRef.current);
+    setPendingOpsCount(remaining.length);
+    setSyncingOffline(false);
+
+    if (syncedCount > 0) {
+      showToast(`Synced ${syncedCount} offline quiz change${syncedCount === 1 ? '' : 's'} to cloud.`);
+    }
+  }, [user, isOnline, syncingOffline, syncQuizLinksToFirestore, showToast]);
+
+  useEffect(() => {
+    if (!authReady || !user || !isOnline) return;
+    syncPendingOfflineQuizzes();
+  }, [authReady, user, isOnline, syncPendingOfflineQuizzes]);
 
   // Admin Real-Time Subscription to ALL app chats and ALL user profiles
   useEffect(() => {
@@ -497,8 +760,8 @@ function FrostQuizApp() {
 
         snapshot.docs.forEach((d) => {
           const data = d.data() as LiveProctorSession;
-          const hbMs = new Date(data.lastHeartbeatAt || data.startedAt || 0).getTime();
-          const isStale = Number.isFinite(hbMs) && now - hbMs > 15 * 60_000;
+          const hbMs = toMs(data.lastHeartbeatAt || data.startedAt);
+          const isStale = hbMs > 0 && now - hbMs > 15 * 60_000;
 
           if (data.status === 'submitted') {
             sawNewSubmission = true;
@@ -541,9 +804,52 @@ function FrostQuizApp() {
     if (!user) return;
     setSavingQuiz(true);
     const path = 'quizzes';
+    const quizCacheKey = `fq_quizzes_cache_${user.uid}`;
+    const pendingOpsKey = `fq_pending_quiz_ops_${user.uid}`;
+
+    const totalPoints = Number(
+      quizToSave.questions.reduce((sum, q) => sum + (Number(q.points) || 0), 0).toFixed(2)
+    );
+    const cleanTitle = (quizToSave.title || 'Untitled Quiz').trim().slice(0, 240) || 'Untitled Quiz';
+    const cleanQuiz: QuizDocument = {
+      ...quizToSave,
+      ownerId: user.uid,
+      title: cleanTitle,
+      description: (quizToSave.description || '').slice(0, 4000),
+      shortCode: quizToSave.shortCode.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32) || 'quiz01',
+      longSlug:
+        (quizToSave.longSlug || slugifyTitle(cleanTitle)).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 160) ||
+        quizToSave.id,
+      totalPoints,
+      updatedAt: new Date().toISOString(),
+    };
+
+    const saveLocallyOffline = () => {
+      const nextList = quizzesRef.current.some((q) => q.id === cleanQuiz.id)
+        ? quizzesRef.current.map((q) => (q.id === cleanQuiz.id ? cleanQuiz : q))
+        : [cleanQuiz, ...quizzesRef.current];
+      setQuizzes(nextList);
+      writeLocalJson(quizCacheKey, nextList);
+      setEditingQuiz(cleanQuiz);
+
+      const queue = readLocalJson<PendingQuizOp[]>(pendingOpsKey, []).filter(
+        (op) => op.quizId !== cleanQuiz.id
+      );
+      queue.push({ quizId: cleanQuiz.id, type: 'upsert', quiz: cleanQuiz, updatedAt: Date.now() });
+      writeLocalJson(pendingOpsKey, queue);
+      setPendingOpsCount(queue.length);
+      showToast('Saved locally offline. It will sync to cloud once you are back online.');
+    };
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      saveLocallyOffline();
+      setSavingQuiz(false);
+      return;
+    }
+
     try {
-      const ref = doc(db, path, quizToSave.id);
-      const knownExisting = quizzes.some((q) => q.id === quizToSave.id);
+      const ref = doc(db, path, cleanQuiz.id);
+      const knownExisting = quizzes.some((q) => q.id === cleanQuiz.id);
       let docExists = knownExisting;
       if (!docExists) {
         try {
@@ -553,21 +859,6 @@ function FrostQuizApp() {
           docExists = false;
         }
       }
-      const totalPoints = Number(
-        quizToSave.questions.reduce((sum, q) => sum + (Number(q.points) || 0), 0).toFixed(2)
-      );
-      const cleanTitle = (quizToSave.title || 'Untitled Quiz').trim().slice(0, 240) || 'Untitled Quiz';
-      const cleanQuiz: QuizDocument = {
-        ...quizToSave,
-        ownerId: user.uid,
-        title: cleanTitle,
-        description: (quizToSave.description || '').slice(0, 4000),
-        shortCode: quizToSave.shortCode.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32) || 'quiz01',
-        longSlug:
-          (quizToSave.longSlug || slugifyTitle(cleanTitle)).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 160) ||
-          quizToSave.id,
-        totalPoints,
-      };
 
       if (docExists) {
         await updateDoc(ref, {
@@ -602,16 +893,26 @@ function FrostQuizApp() {
       // Sync persistent shortCode & longSlug in Firestore /quizLinks
       await syncQuizLinksToFirestore(cleanQuiz);
 
-      setQuizzes((prev) => {
-        const exists = prev.some((q) => q.id === cleanQuiz.id);
-        return exists
-          ? prev.map((q) => (q.id === cleanQuiz.id ? cleanQuiz : q))
-          : [cleanQuiz, ...prev];
-      });
+      const nextList = quizzesRef.current.some((q) => q.id === cleanQuiz.id)
+        ? quizzesRef.current.map((q) => (q.id === cleanQuiz.id ? cleanQuiz : q))
+        : [cleanQuiz, ...quizzesRef.current];
+      setQuizzes(nextList);
+      writeLocalJson(quizCacheKey, nextList);
       setEditingQuiz(cleanQuiz);
+
+      const remainingQueue = readLocalJson<PendingQuizOp[]>(pendingOpsKey, []).filter(
+        (op) => op.quizId !== cleanQuiz.id
+      );
+      writeLocalJson(pendingOpsKey, remainingQueue);
+      setPendingOpsCount(remainingQueue.length);
+
       showToast('Quiz saved and share link updated.');
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `${path}/${quizToSave.id}`);
+      if (isOfflineOrNetworkError(err)) {
+        saveLocallyOffline();
+      } else {
+        handleFirestoreError(err, OperationType.WRITE, `${path}/${quizToSave.id}`);
+      }
     } finally {
       setSavingQuiz(false);
     }
@@ -620,6 +921,32 @@ function FrostQuizApp() {
   const handleDeleteQuiz = async (quizId: string) => {
     const path = `quizzes/${quizId}`;
     const targetQuiz = quizzes.find((q) => q.id === quizId);
+
+    const deleteLocallyOffline = () => {
+      if (!user) return;
+      const quizCacheKey = `fq_quizzes_cache_${user.uid}`;
+      const pendingOpsKey = `fq_pending_quiz_ops_${user.uid}`;
+      const nextList = quizzesRef.current.filter((q) => q.id !== quizId);
+      setQuizzes(nextList);
+      writeLocalJson(quizCacheKey, nextList);
+      setSubmissions((prev) => prev.filter((s) => s.quizId !== quizId));
+      if (editingQuiz?.id === quizId) setEditingQuiz(null);
+      if (analyticsQuizId === quizId) setAnalyticsQuizId('all');
+
+      const queue = readLocalJson<PendingQuizOp[]>(pendingOpsKey, []).filter(
+        (op) => op.quizId !== quizId
+      );
+      queue.push({ quizId, type: 'delete', quiz: targetQuiz, updatedAt: Date.now() });
+      writeLocalJson(pendingOpsKey, queue);
+      setPendingOpsCount(queue.length);
+      showToast('Quiz removed locally. Deletion will sync when online.');
+    };
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      deleteLocallyOffline();
+      return;
+    }
+
     try {
       await deleteDoc(doc(db, 'quizzes', quizId));
       if (targetQuiz) {
@@ -628,13 +955,21 @@ function FrostQuizApp() {
           deleteDoc(doc(db, 'quizLinks', code)).catch(() => {});
         }
       }
-      setQuizzes((prev) => prev.filter((q) => q.id !== quizId));
+      const nextList = quizzesRef.current.filter((q) => q.id !== quizId);
+      setQuizzes(nextList);
+      if (user) {
+        writeLocalJson(`fq_quizzes_cache_${user.uid}`, nextList);
+      }
       setSubmissions((prev) => prev.filter((s) => s.quizId !== quizId));
       if (editingQuiz?.id === quizId) setEditingQuiz(null);
       if (analyticsQuizId === quizId) setAnalyticsQuizId('all');
       showToast('Quiz deleted.');
     } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, path);
+      if (isOfflineOrNetworkError(err)) {
+        deleteLocallyOffline();
+      } else {
+        handleFirestoreError(err, OperationType.DELETE, path);
+      }
     }
   };
 
@@ -669,9 +1004,10 @@ function FrostQuizApp() {
     }
   };
 
-  // Frost AI Chat Persistence
+  // Frost AI Chat Persistence (offline-resilient localStorage fallback)
   const handleCreateFrostThread = async (modelId: FrostModelId): Promise<FrostChatThread> => {
     if (!user) throw new Error('Sign in required');
+    const chatsCacheKey = `fq_chats_cache_${user.uid}`;
     const safeEmail = (user.email || '').slice(0, 200);
     const safeDisplayName = (user.displayName || user.email?.split('@')[0] || 'User').slice(0, 120);
     const thread: FrostChatThread = {
@@ -685,6 +1021,18 @@ function FrostQuizApp() {
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };
+    const commitLocal = () => {
+      setFrostThreads((prev) => {
+        const next = [thread, ...prev];
+        writeLocalJson(chatsCacheKey, next);
+        return next;
+      });
+      setActiveFrostThreadId(thread.id);
+    };
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      commitLocal();
+      return thread;
+    }
     try {
       await setDoc(doc(db, `users/${user.uid}/frostChats`, thread.id), {
         id: thread.id,
@@ -697,16 +1045,20 @@ function FrostQuizApp() {
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
-      setFrostThreads((prev) => [thread, ...prev]);
-      setActiveFrostThreadId(thread.id);
+      commitLocal();
       return thread;
     } catch (err) {
+      if (isOfflineOrNetworkError(err)) {
+        commitLocal();
+        return thread;
+      }
       handleFirestoreError(err, OperationType.CREATE, `users/${user.uid}/frostChats/${thread.id}`);
     }
   };
 
   const handleSaveFrostThread = async (thread: FrostChatThread) => {
     if (!user) return;
+    const chatsCacheKey = `fq_chats_cache_${user.uid}`;
     const safeEmail = (user.email || '').slice(0, 200);
     const safeDisplayName = (user.displayName || user.email?.split('@')[0] || 'User').slice(0, 120);
     const safeTitle = (thread.title || '').trim().slice(0, 200) || 'Frost AI Conversation';
@@ -721,6 +1073,26 @@ function FrostQuizApp() {
         ? { generatedImage: m.generatedImage }
         : {}),
     }));
+    const savedThread: FrostChatThread = {
+      ...thread,
+      title: safeTitle,
+      userEmail: safeEmail,
+      userDisplayName: safeDisplayName,
+      updatedAt: new Date().toISOString(),
+    };
+    const commitLocal = () => {
+      setFrostThreads((prev) => {
+        const next = prev.some((t) => t.id === thread.id)
+          ? prev.map((t) => (t.id === thread.id ? savedThread : t))
+          : [savedThread, ...prev];
+        writeLocalJson(chatsCacheKey, next);
+        return next;
+      });
+    };
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      commitLocal();
+      return;
+    }
     const chatRef = doc(db, `users/${user.uid}/frostChats`, thread.id);
     try {
       const snap = await getDoc(chatRef);
@@ -746,28 +1118,40 @@ function FrostQuizApp() {
           updatedAt: serverTimestamp(),
         });
       }
-      setFrostThreads((prev) =>
-        prev.some((t) => t.id === thread.id)
-          ? prev.map((t) =>
-              t.id === thread.id
-                ? { ...thread, title: safeTitle, userEmail: safeEmail, userDisplayName: safeDisplayName }
-                : t
-            )
-          : [{ ...thread, title: safeTitle, userEmail: safeEmail, userDisplayName: safeDisplayName }, ...prev]
-      );
+      commitLocal();
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `users/${user.uid}/frostChats/${thread.id}`);
+      if (isOfflineOrNetworkError(err)) {
+        commitLocal();
+      } else {
+        handleFirestoreError(err, OperationType.UPDATE, `users/${user.uid}/frostChats/${thread.id}`);
+      }
     }
   };
 
   const handleDeleteFrostThread = async (chatId: string) => {
     if (!user) return;
+    const chatsCacheKey = `fq_chats_cache_${user.uid}`;
+    const commitLocal = () => {
+      setFrostThreads((prev) => {
+        const next = prev.filter((t) => t.id !== chatId);
+        writeLocalJson(chatsCacheKey, next);
+        return next;
+      });
+      if (activeFrostThreadId === chatId) setActiveFrostThreadId(null);
+    };
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      commitLocal();
+      return;
+    }
     try {
       await deleteDoc(doc(db, `users/${user.uid}/frostChats`, chatId));
-      setFrostThreads((prev) => prev.filter((t) => t.id !== chatId));
-      if (activeFrostThreadId === chatId) setActiveFrostThreadId(null);
+      commitLocal();
     } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, `users/${user.uid}/frostChats/${chatId}`);
+      if (isOfflineOrNetworkError(err)) {
+        commitLocal();
+      } else {
+        handleFirestoreError(err, OperationType.DELETE, `users/${user.uid}/frostChats/${chatId}`);
+      }
     }
   };
 
@@ -956,9 +1340,132 @@ function FrostQuizApp() {
         ) / 10
       : 0;
 
+  const selectNavTab = (tabId: WorkspaceTab) => {
+    setMobileNavOpen(false);
+    if (tabId === 'builder' && !editingQuiz) {
+      handleCreateNewQuiz(false);
+    } else {
+      setActiveTab(tabId);
+      if ((tabId === 'analytics' || tabId === 'dashboard') && user && quizzes.length > 0 && isOnline) {
+        refreshSubmissions(quizzes, user.uid);
+      }
+    }
+  };
+
   return (
     <div className="min-h-screen text-slate-900 dark:text-slate-100 flex">
-      {/* Left Frosted Workspace Sidebar */}
+      {/* Mobile Slide-Over Navigation Drawer */}
+      {mobileNavOpen && (
+        <div className="fixed inset-0 z-50 lg:hidden flex">
+          <div
+            className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs"
+            onClick={() => setMobileNavOpen(false)}
+          />
+          <aside className="relative z-10 w-72 max-w-[84vw] fq-frost-bar border-r flex flex-col h-full shadow-2xl">
+            <div className="h-14 px-4 flex items-center justify-between border-b border-slate-200/60 dark:border-slate-800/70">
+              <FrostLogo size="sm" badge="Studio" />
+              <button
+                type="button"
+                aria-label="Close navigation menu"
+                onClick={() => setMobileNavOpen(false)}
+                className="p-2 text-slate-600 dark:text-slate-300 rounded-xl hover:bg-white/60 dark:hover:bg-slate-800/60"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
+              {navItems.map((item) => {
+                const active = activeTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => selectNavTab(item.id)}
+                    className={`w-full flex items-center justify-between px-3.5 py-2.5 text-sm font-medium rounded-xl transition-all whitespace-nowrap ${
+                      active
+                        ? 'bg-sky-600/95 text-white shadow-sm shadow-sky-600/25'
+                        : 'text-slate-600 dark:text-slate-300 hover:bg-white/60 dark:hover:bg-slate-800/60'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2.5">
+                      {item.icon}
+                      <span>{item.label}</span>
+                    </span>
+                    {typeof item.badge === 'number' && item.badge > 0 && (
+                      <span
+                        className={`text-xs font-mono tabular-nums ${
+                          active ? 'text-sky-100' : 'text-slate-400'
+                        }`}
+                      >
+                        {item.badge}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </nav>
+
+            <div className="p-4 border-t border-slate-200/60 dark:border-slate-800/70 space-y-3">
+              <div className="flex items-center justify-between text-xs">
+                <span className="inline-flex items-center gap-1.5 font-medium">
+                  {isOnline ? (
+                    <>
+                      <Wifi className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                      <span className="text-emerald-700 dark:text-emerald-300">Online &amp; Synced</span>
+                    </>
+                  ) : (
+                    <>
+                      <WifiOff className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                      <span className="text-amber-700 dark:text-amber-300">Offline Creator Mode</span>
+                    </>
+                  )}
+                </span>
+                {pendingOpsCount > 0 && (
+                  <span className="font-mono text-[11px] text-amber-600 dark:text-amber-400">
+                    {pendingOpsCount} pending
+                  </span>
+                )}
+              </div>
+
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <div className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                    {user.displayName || 'Creator Account'}
+                  </div>
+                  {isAdmin && (
+                    <span className="px-1.5 py-0.5 text-[10px] font-mono font-semibold uppercase rounded bg-sky-500/15 text-sky-700 dark:text-sky-300 shrink-0">
+                      Admin
+                    </span>
+                  )}
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">{user.email}</div>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setDarkMode((d) => !d)}
+                  className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 fq-frost-soft rounded-xl"
+                >
+                  {darkMode ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5 text-sky-600" />}
+                  {darkMode ? 'Light' : 'Dark'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => signOut(auth)}
+                  className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 fq-frost-soft rounded-xl"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  Sign Out
+                </button>
+              </div>
+            </div>
+          </aside>
+        </div>
+      )}
+
+      {/* Left Frosted Workspace Sidebar (Desktop) */}
       <aside className="w-64 shrink-0 hidden lg:flex flex-col fq-frost-bar border-r sticky top-0 h-screen">
         <div className="h-16 px-5 flex items-center border-b border-slate-200/60 dark:border-slate-800/70">
           <FrostLogo size="sm" badge="Studio" />
@@ -971,16 +1478,7 @@ function FrostQuizApp() {
               <button
                 key={item.id}
                 type="button"
-                onClick={() => {
-                  if (item.id === 'builder' && !editingQuiz) {
-                    handleCreateNewQuiz(false);
-                  } else {
-                    setActiveTab(item.id);
-                    if ((item.id === 'analytics' || item.id === 'dashboard') && user && quizzes.length > 0) {
-                      refreshSubmissions(quizzes, user.uid);
-                    }
-                  }
-                }}
+                onClick={() => selectNavTab(item.id)}
                 className={`w-full flex items-center justify-between px-3.5 py-2.5 text-sm font-medium rounded-xl transition-all whitespace-nowrap ${
                   active
                     ? 'bg-sky-600/95 text-white shadow-sm shadow-sky-600/25'
@@ -1006,6 +1504,33 @@ function FrostQuizApp() {
         </nav>
 
         <div className="p-4 border-t border-slate-200/60 dark:border-slate-800/70 space-y-3">
+          <div className="flex items-center justify-between text-xs">
+            <span className="inline-flex items-center gap-1.5 font-medium">
+              {isOnline ? (
+                <>
+                  <Wifi className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                  <span className="text-emerald-700 dark:text-emerald-300">Online</span>
+                </>
+              ) : (
+                <>
+                  <WifiOff className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                  <span className="text-amber-700 dark:text-amber-300">Offline Mode</span>
+                </>
+              )}
+            </span>
+            {pendingOpsCount > 0 && isOnline && (
+              <button
+                type="button"
+                onClick={syncPendingOfflineQuizzes}
+                disabled={syncingOffline}
+                className="inline-flex items-center gap-1 text-[11px] font-medium text-sky-600 dark:text-sky-400 hover:underline"
+              >
+                <RefreshCw className={`w-3 h-3 ${syncingOffline ? 'animate-spin' : ''}`} />
+                Sync ({pendingOpsCount})
+              </button>
+            )}
+          </div>
+
           <div className="min-w-0">
             <div className="flex items-center gap-1.5">
               <div className="text-xs font-semibold text-slate-900 dark:text-white truncate">
@@ -1048,9 +1573,17 @@ function FrostQuizApp() {
       {/* Main Content Area */}
       <div className="flex-1 min-w-0 flex flex-col">
         {/* Frosted Top Bar */}
-        <header className="h-16 px-6 fq-frost-bar border-b flex items-center justify-between gap-6 sticky top-0 z-20">
-          <div className="flex items-center gap-4 min-w-0">
-            <div className="lg:hidden">
+        <header className="h-14 sm:h-16 px-3.5 sm:px-6 fq-frost-bar border-b flex items-center justify-between gap-3 sticky top-0 z-20">
+          <div className="flex items-center gap-2.5 sm:gap-4 min-w-0">
+            <button
+              type="button"
+              aria-label="Open navigation menu"
+              onClick={() => setMobileNavOpen(true)}
+              className="lg:hidden p-2 -ml-1 text-slate-700 dark:text-slate-200 fq-frost-soft rounded-xl shrink-0"
+            >
+              <Menu className="w-4 h-4" />
+            </button>
+            <div className="lg:hidden shrink-0">
               <FrostLogo size="xs" />
             </div>
             <div className="hidden sm:flex items-center gap-2 text-sm text-slate-500 dark:text-slate-400">
@@ -1062,33 +1595,24 @@ function FrostQuizApp() {
             </div>
           </div>
 
-          {/* Mobile Quick Nav */}
-          <div className="flex lg:hidden items-center gap-1 overflow-x-auto">
-            {navItems.map((item) => (
+          <div className="flex items-center gap-2 shrink-0">
+            {!isOnline && (
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-amber-800 dark:text-amber-300 bg-amber-500/15 border border-amber-500/25 rounded-lg whitespace-nowrap">
+                <WifiOff className="w-3 h-3" />
+                <span className="hidden xs:inline sm:inline">Offline Mode</span>
+              </span>
+            )}
+            {pendingOpsCount > 0 && isOnline && (
               <button
-                key={item.id}
                 type="button"
-                onClick={() => {
-                  if (item.id === 'builder' && !editingQuiz) handleCreateNewQuiz(false);
-                  else {
-                    setActiveTab(item.id);
-                    if ((item.id === 'analytics' || item.id === 'dashboard') && user && quizzes.length > 0) {
-                      refreshSubmissions(quizzes, user.uid);
-                    }
-                  }
-                }}
-                className={`px-2.5 py-1.5 text-xs font-medium rounded-lg whitespace-nowrap ${
-                  activeTab === item.id
-                    ? 'bg-sky-600 text-white'
-                    : 'text-slate-600 dark:text-slate-300'
-                }`}
+                onClick={syncPendingOfflineQuizzes}
+                disabled={syncingOffline}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium text-sky-700 dark:text-sky-300 bg-sky-500/12 border border-sky-500/25 rounded-lg whitespace-nowrap"
               >
-                {item.label}
+                <RefreshCw className={`w-3 h-3 ${syncingOffline ? 'animate-spin' : ''}`} />
+                Sync ({pendingOpsCount})
               </button>
-            ))}
-          </div>
-
-          <div className="flex items-center gap-2.5 shrink-0">
+            )}
             <button
               type="button"
               onClick={() => setDarkMode((d) => !d)}
@@ -1100,36 +1624,37 @@ function FrostQuizApp() {
             <button
               type="button"
               onClick={() => handleCreateNewQuiz(false)}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-sky-600 hover:bg-sky-700 shadow-sm shadow-sky-600/20 rounded-xl transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 px-3 sm:px-4 py-2 text-xs font-semibold text-white bg-sky-600 hover:bg-sky-700 shadow-sm shadow-sky-600/20 rounded-xl transition-colors whitespace-nowrap shrink-0"
             >
               <Plus className="w-4 h-4" />
-              Create New Quiz
+              <span className="hidden sm:inline">Create New Quiz</span>
+              <span className="sm:hidden">New Quiz</span>
             </button>
           </div>
         </header>
 
         {/* Floating Toast */}
         {toast && (
-          <div className="fixed bottom-5 right-5 z-50 px-4 py-2.5 text-xs font-medium text-white bg-slate-900/90 dark:bg-sky-600/95 backdrop-blur-md border border-white/15 rounded-xl shadow-lg">
+          <div className="fixed bottom-4 right-4 left-4 sm:left-auto z-50 px-4 py-2.5 text-xs font-medium text-white bg-slate-900/90 dark:bg-sky-600/95 backdrop-blur-md border border-white/15 rounded-xl shadow-lg">
             {toast}
           </div>
         )}
 
         {/* Viewport Container */}
-        <main className="flex-1 p-6 lg:p-8 max-w-7xl w-full mx-auto">
+        <main className="flex-1 p-3.5 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto">
           {/* TAB: DASHBOARD */}
           {activeTab === 'dashboard' && (
-            <div className="space-y-8">
+            <div className="space-y-6 sm:space-y-8">
               <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
                 <div>
-                  <h1 className="text-2xl font-semibold tracking-tight text-slate-900 dark:text-white">
+                  <h1 className="text-xl sm:text-2xl font-semibold tracking-tight text-slate-900 dark:text-white">
                     Welcome back, {user.displayName || user.email?.split('@')[0]}
                   </h1>
                   <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
-                    Build proctored assessments across 40 question types, configure 120 controls, or generate exams with Frost AI.
+                    Build proctored assessments across 40 question types, configure {TOTAL_CONFIG_COUNT} controls, or generate exams with Frost AI.
                   </p>
                 </div>
-                <div className="flex items-center gap-2.5">
+                <div className="flex flex-wrap items-center gap-2.5">
                   <button
                     type="button"
                     onClick={() => handleCreateNewQuiz(true)}
@@ -1290,7 +1815,7 @@ function FrostQuizApp() {
           {/* TAB: MY QUIZZES */}
           {activeTab === 'quizzes' && (
             <div className="space-y-6">
-              <div className="flex items-center justify-between pb-4 border-b border-slate-200/70 dark:border-slate-800/70">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-200/70 dark:border-slate-800/70">
                 <div>
                   <h2 className="text-xl font-semibold text-slate-900 dark:text-white">
                     My Quizzes ({quizzes.length})
@@ -1302,7 +1827,7 @@ function FrostQuizApp() {
                 <button
                   type="button"
                   onClick={() => handleCreateNewQuiz(false)}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-sky-600 hover:bg-sky-700 rounded-xl shadow-sm shadow-sky-600/20"
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-sky-600 hover:bg-sky-700 rounded-xl shadow-sm shadow-sky-600/20 self-start sm:self-auto whitespace-nowrap shrink-0"
                 >
                   <Plus className="w-4 h-4" />
                   New Quiz
@@ -1401,7 +1926,7 @@ function FrostQuizApp() {
             </div>
           )}
 
-          {/* TAB: QUIZ BUILDER (40 QUESTION TYPES + 120 CONFIGS) */}
+          {/* TAB: QUIZ BUILDER (40 QUESTION TYPES + 130 CONFIGS) */}
           {activeTab === 'builder' && editingQuiz && (
             <QuizBuilderView
               quiz={editingQuiz}

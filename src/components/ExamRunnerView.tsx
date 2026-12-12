@@ -12,12 +12,14 @@ import {
 import {
   getExpectedAnswerPreview,
   gradeQuestionAuto,
+  isEmptyAnswer,
   roundScoreValue,
 } from '../data/questionTypes';
 import { doc, onSnapshot, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
-import { db } from '../firebase';
+import { auth, db } from '../firebase';
 import { QuestionInteractive } from './QuestionInteractive';
 import { generateSafeId, sanitizeRichHtml, stripHtmlToText } from '../utils/sanitize';
+import { checkActiveInternet, useOnlineStatus } from '../hooks/useOnlineStatus';
 import {
   Clock,
   ShieldAlert,
@@ -35,6 +37,7 @@ import {
   Award,
   Eye,
   Lock,
+  WifiOff,
 } from 'lucide-react';
 import { FrostLogo } from './FrostLogo';
 
@@ -90,6 +93,7 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
   const [candidateName, setCandidateName] = useState('');
   const [candidateEmail, setCandidateEmail] = useState('');
   const [passcodeInput, setPasscodeInput] = useState('');
+  const [honorPledgeAccepted, setHonorPledgeAccepted] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
 
   // Active exam state
@@ -127,7 +131,11 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
   const speechRecRef = useRef<any>(null);
   const blurStartedAtRef = useRef<number | null>(null);
 
+  const isOnline = useOnlineStatus();
+  const [startingExam, setStartingExam] = useState(false);
+
   const [faceReady, setFaceReady] = useState(false);
+  const [faceInFrame, setFaceInFrame] = useState(true);
   const [screenReady, setScreenReady] = useState(false);
   const [micReady, setMicReady] = useState(false);
   const [warnings, setWarnings] = useState<ProctorWarningEvent[]>([]);
@@ -136,9 +144,24 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
   const [evidenceUrls, setEvidenceUrls] = useState<EvidenceSnapshotRef[]>([]);
   const [liveBanner, setLiveBanner] = useState<string | null>(null);
 
+  const faceCheckCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const faceDetectorRef = useRef<any>(null);
+  const faceDetectorBrokenRef = useRef<boolean>(false);
+  const consecutiveMissingChecksRef = useRef<number>(0);
+  const lastFaceMissingWarnAtRef = useRef<number>(0);
+
   // Final result state
   const [finalSubmission, setFinalSubmission] = useState<SubmissionDocument | null>(null);
   const [aiFeedbackText, setAiFeedbackText] = useState<string>('');
+
+  const activeQuestionsRef = useRef(activeQuestions);
+  activeQuestionsRef.current = activeQuestions;
+  const submittingRef = useRef(submitting);
+  submittingRef.current = submitting;
+  const liveBannerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const finalizeSubmissionRef = useRef<(disqualified?: boolean) => Promise<void>>(async () => {});
+  const lastActivityAtRef = useRef<number>(Date.now());
+  const lastInactivityWarnAtRef = useRef<number>(0);
 
   const warningsRef = useRef(warnings);
   warningsRef.current = warnings;
@@ -158,6 +181,20 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
   currentPageRef.current = currentPage;
   const totalSecondsLeftRef = useRef(totalSecondsLeft);
   totalSecondsLeftRef.current = totalSecondsLeft;
+
+  const showLiveBanner = useCallback((msg: string | null, durationMs = 5000) => {
+    if (liveBannerTimerRef.current) {
+      clearTimeout(liveBannerTimerRef.current);
+      liveBannerTimerRef.current = null;
+    }
+    setLiveBanner(msg);
+    if (msg && durationMs > 0) {
+      liveBannerTimerRef.current = setTimeout(() => {
+        setLiveBanner(null);
+        liveBannerTimerRef.current = null;
+      }, durationMs);
+    }
+  }, []);
 
   // Pagination calculation
   const pages = useMemo(() => {
@@ -317,31 +354,55 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
   }, []);
 
   useEffect(() => {
-    return () => cleanupProctoring(false);
+    return () => {
+      if (liveBannerTimerRef.current) {
+        clearTimeout(liveBannerTimerRef.current);
+      }
+      cleanupProctoring(false);
+    };
   }, [cleanupProctoring]);
 
-  // Finalize and submit exam
+  // Finalize and submit exam (STRICTLY requires active internet connection)
   const finalizeSubmission = useCallback(
     async (disqualified = false) => {
-      if (submitting || phaseRef.current === 'submitted') return;
+      if (submittingRef.current || phaseRef.current === 'submitted') return;
+
+      const onlineNow = await checkActiveInternet();
+      if (!onlineNow) {
+        setShowCrosscheckModal(false);
+        showLiveBanner(
+          'Internet connection required to finish and submit your exam. Your answers are preserved on screen — reconnect to submit.',
+          6000
+        );
+        return;
+      }
+
+      submittingRef.current = true;
       setSubmitting(true);
       setShowCrosscheckModal(false);
 
       try {
+        let authHeaders: Record<string, string> = {};
+        try {
+          const token = await auth.currentUser?.getIdToken();
+          if (token) authHeaders = { Authorization: `Bearer ${token}` };
+        } catch {}
+
         const currentAnswers = answersRef.current;
         const grades: Record<string, QuestionGrade> = {};
         let rawTotal = 0;
         let maxTotal = 0;
         let hasPendingManual = false;
 
-        for (const q of activeQuestions) {
+        const examQuestions = activeQuestionsRef.current;
+        for (const q of examQuestions) {
           const g = gradeQuestionAuto(q, currentAnswers[q.id], config);
           // Optional Frost AI grading for subjective items if gradingMode === 'ai_assisted'
-          if (g.needsManualReview && config.gradingMode === 'ai_assisted' && currentAnswers[q.id]) {
+          if (g.needsManualReview && config.gradingMode === 'ai_assisted' && !isEmptyAnswer(currentAnswers[q.id])) {
             try {
               const aiRes = await fetch('/api/frost/grade', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: { 'Content-Type': 'application/json', ...authHeaders },
                 body: JSON.stringify({
                   modelId: config.aiGradingModel || 'frost-1.5',
                   questionPrompt: stripHtmlToText(q.promptHtml),
@@ -382,7 +443,8 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
 
         // Proctor penalty deduction or disqualification
         if (config.deductPointsPerWarning > 0 && warningsRef.current.length > 0) {
-          rawTotal = Math.max(0, rawTotal - warningsRef.current.length * config.deductPointsPerWarning);
+          const deducted = rawTotal - warningsRef.current.length * config.deductPointsPerWarning;
+          rawTotal = config.clampMinimumScoreZero !== false ? Math.max(0, deducted) : deducted;
         }
         if (disqualified) {
           rawTotal = 0;
@@ -390,7 +452,10 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
 
         const finalScore = roundScoreValue(rawTotal, config);
         const roundedMax = roundScoreValue(maxTotal, config);
-        const pct = roundedMax > 0 ? Math.min(100, Math.round((finalScore / roundedMax) * 10000) / 100) : 0;
+        const pct =
+          roundedMax > 0
+            ? Math.max(0, Math.min(100, Math.round((finalScore / roundedMax) * 10000) / 100))
+            : 0;
         const passed = !disqualified && pct >= config.passingScorePercent;
 
         const submission: SubmissionDocument = {
@@ -418,11 +483,13 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
         };
 
         // Record attempt count locally for maxResponsesPerUser enforcement
-        const attemptKey = `fq_attempts_${quiz.id}_${candidateEmail.trim().toLowerCase()}`;
-        const prevAttempts = Number(localStorage.getItem(attemptKey) || '0');
-        localStorage.setItem(attemptKey, String(prevAttempts + 1));
+        try {
+          const attemptKey = `fq_attempts_${quiz.id}_${candidateEmail.trim().toLowerCase()}`;
+          const prevAttempts = Number(localStorage.getItem(attemptKey) || '0');
+          localStorage.setItem(attemptKey, String(prevAttempts + 1));
+        } catch {}
 
-        // 1. Persist directly to Firestore so submissions work on Netlify without a Node server
+        // 1. Persist directly to Firestore (requires active internet connection)
         try {
           await setDoc(doc(db, `quizzes/${quiz.id}/submissions`, submission.id), {
             id: submission.id,
@@ -447,8 +514,16 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
-        } catch (fsErr) {
+        } catch (fsErr: any) {
           console.warn('Firestore submission write notice:', fsErr);
+          const msg = String(fsErr?.message || fsErr?.code || '');
+          if (!navigator.onLine || msg.includes('offline') || msg.includes('unavailable') || msg.includes('network')) {
+            showLiveBanner(
+              'Unable to finish exam while offline. Please reconnect to the internet and click Submit Exam again.',
+              6000
+            );
+            return;
+          }
         }
 
         // 2. Notify parent workspace callback (updates local state immediately in preview)
@@ -460,12 +535,12 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
 
         // Optional Frost AI personalized summary
         if (config.showAiFeedbackSummary) {
-          const missed = activeQuestions
+          const missed = examQuestions
             .filter((q) => !grades[q.id]?.isCorrect)
             .map((q) => stripHtmlToText(q.promptHtml).slice(0, 60));
           fetch('/api/frost/feedback', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json', ...authHeaders },
             body: JSON.stringify({
               quizTitle: quiz.title,
               candidateName: submission.candidateName,
@@ -482,11 +557,14 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
             .catch(() => {});
         }
       } finally {
+        submittingRef.current = false;
         setSubmitting(false);
       }
     },
-    [activeQuestions, candidateEmail, candidateName, cleanupProctoring, config, currentUid, onSubmitted, quiz.id, quiz.ownerId, quiz.title, submitting]
+    [candidateEmail, candidateName, cleanupProctoring, config, currentUid, onSubmitted, quiz.id, quiz.ownerId, quiz.title, showLiveBanner]
   );
+
+  finalizeSubmissionRef.current = finalizeSubmission;
 
   // Trigger a proctor warning & check limits
   const logProctorWarning = useCallback(
@@ -523,9 +601,29 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
         setVisitedSites(nextSites);
       }
 
+      if (config.playChimeOnProctorWarning) {
+        try {
+          const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+          if (AudioCtx) {
+            const ctx = new AudioCtx();
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(880, ctx.currentTime);
+            osc.frequency.exponentialRampToValueAtTime(660, ctx.currentTime + 0.16);
+            gain.gain.setValueAtTime(0.08, ctx.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.18);
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            osc.start();
+            osc.stop(ctx.currentTime + 0.19);
+            setTimeout(() => ctx.close().catch(() => {}), 300);
+          }
+        } catch {}
+      }
+
       if (config.showWarningBannerToCandidate) {
-        setLiveBanner(`Proctor Warning (${nextCount}/${config.maxProctorWarnings}): ${message}`);
-        setTimeout(() => setLiveBanner(null), 5000);
+        showLiveBanner(`Proctor Warning (${nextCount}/${config.maxProctorWarnings}): ${message}`, 5000);
       }
 
       if (liveSessionActiveRef.current) {
@@ -534,7 +632,7 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
         if (!screenFrame) {
           screenFrame = generateTelemetryScreenFrame(
             currentPageRef.current,
-            activeQuestions.length,
+            activeQuestionsRef.current.length,
             totalSecondsLeftRef.current,
             nextCount
           );
@@ -565,15 +663,15 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
 
       if (hitLimit) {
         if (config.actionOnProctorLimit === 'auto_submit') {
-          finalizeSubmission(false);
+          finalizeSubmissionRef.current(false);
         } else if (config.actionOnProctorLimit === 'disqualify') {
-          finalizeSubmission(true);
+          finalizeSubmissionRef.current(true);
         } else if (config.actionOnProctorLimit === 'lock') {
           setExamLockedMessage('Exam locked: Maximum proctor warning limit reached. Contact your proctor or submit now.');
         }
       }
     },
-    [config, finalizeSubmission]
+    [config, showLiveBanner]
   );
 
   // Reusable media acquisition helpers for initial start & live widget re-enable
@@ -738,9 +836,14 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
             }
           }
         };
+        rec.onstart = () => {
+          setMicReady(true);
+        };
+        rec.onerror = () => {
+          if (!micStreamRef.current) setMicReady(false);
+        };
         rec.start();
         speechRecRef.current = rec;
-        gotAudio = true;
       } catch {}
     }
 
@@ -748,19 +851,28 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
     return gotAudio;
   }, [config.maxAudioNoiseEvents, logProctorWarning]);
 
-  // Start exam handler (validates Name, Email, Expiry, Passcode, Pool, and initiates Proctoring)
+  // Start exam handler (validates online internet, Name, Email, Expiry, Passcode, Pool, and initiates Proctoring)
   const handleStartExam = async (e: React.FormEvent) => {
     e.preventDefault();
     setStartError(null);
+    setStartingExam(true);
+    try {
+      const onlineNow = await checkActiveInternet();
+      if (!onlineNow) {
+        setStartError(
+          'Internet connection is required to start this exam. Please connect to Wi-Fi or mobile data and try again.'
+        );
+        return;
+      }
 
-    if (config.requireNameField && !candidateName.trim()) {
-      setStartError('Please enter your full name.');
-      return;
-    }
-    if (config.requireEmailField && !candidateEmail.trim()) {
-      setStartError('Please enter your email address.');
-      return;
-    }
+      if (config.requireNameField && !candidateName.trim()) {
+        setStartError('Please enter your full name.');
+        return;
+      }
+      if (config.requireEmailField && !candidateEmail.trim()) {
+        setStartError('Please enter your email address.');
+        return;
+      }
     if (!config.isPublished || quiz.status === 'archived') {
       setStartError('This assessment is currently closed and not accepting responses.');
       return;
@@ -791,15 +903,21 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
         return;
       }
     }
-    if (config.maxResponsesPerUser > 0 && candidateEmail.trim()) {
-      const attemptKey = `fq_attempts_${quiz.id}_${candidateEmail.trim().toLowerCase()}`;
-      const used = Number(localStorage.getItem(attemptKey) || '0');
-      if (used >= config.maxResponsesPerUser) {
-        setStartError(
-          `Attempt limit reached (${used}/${config.maxResponsesPerUser} allowed response(s) for this email).`
-        );
+      if (config.requireHonorCodePledge && !honorPledgeAccepted) {
+        setStartError('Please accept the Academic Honor Code pledge before starting.');
         return;
       }
+    if (config.maxResponsesPerUser > 0 && candidateEmail.trim()) {
+      try {
+        const attemptKey = `fq_attempts_${quiz.id}_${candidateEmail.trim().toLowerCase()}`;
+        const used = Number(localStorage.getItem(attemptKey) || '0');
+        if (used >= config.maxResponsesPerUser) {
+          setStartError(
+            `Attempt limit reached (${used}/${config.maxResponsesPerUser} allowed response(s) for this email).`
+          );
+          return;
+        }
+      } catch {}
     }
     if (quiz.questions.length === 0) {
       setStartError('This quiz has no questions yet.');
@@ -894,11 +1012,10 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
             if (nonce > lastCommandNonceRef.current) {
               lastCommandNonceRef.current = nonce;
               if (data.commandAction === 'warn' && data.commandMessage) {
-                setLiveBanner(`Message from Proctor: ${data.commandMessage}`);
-                setTimeout(() => setLiveBanner(null), 6000);
+                showLiveBanner(`Message from Proctor: ${data.commandMessage}`, 6000);
               } else if (data.commandAction === 'terminate' && config.allowCreatorLiveTerminate) {
                 setExamLockedMessage('Session terminated live by the quiz creator.');
-                finalizeSubmission(false);
+                finalizeSubmissionRef.current(false);
               }
             }
           },
@@ -911,6 +1028,9 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
     }
 
     setPhase('exam');
+    } finally {
+      setStartingExam(false);
+    }
   };
 
   const pushLiveFrameNow = useCallback(() => {
@@ -920,7 +1040,7 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
     if (!screenFrame) {
       screenFrame = generateTelemetryScreenFrame(
         currentPageRef.current,
-        activeQuestions.length,
+        activeQuestionsRef.current.length,
         totalSecondsLeftRef.current,
         warningsRef.current.length
       );
@@ -933,7 +1053,7 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
       lastHeartbeatAt: new Date().toISOString(),
       updatedAt: serverTimestamp(),
     }).catch(() => {});
-  }, [activeQuestions.length]);
+  }, []);
 
   // Attach media streams once video elements mount
   useEffect(() => {
@@ -970,7 +1090,7 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
         if (!screenFrame) {
           screenFrame = generateTelemetryScreenFrame(
             currentPageRef.current,
-            activeQuestions.length,
+            activeQuestionsRef.current.length,
             totalSecondsLeftRef.current,
             warningsRef.current.length
           );
@@ -991,6 +1111,122 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
       clearInterval(timer);
     };
   }, [phase, config.proctoringEnabled, config.liveStreamIntervalSec, pushLiveFrameNow]);
+
+  // Real-time webcam face-in-frame presence detection (counts leaving camera frame as violation)
+  useEffect(() => {
+    if (phase !== 'exam' || !config.proctoringEnabled || !faceReady) {
+      setFaceInFrame(true);
+      consecutiveMissingChecksRef.current = 0;
+      return;
+    }
+
+    const checkPresence = async () => {
+      const videoEl = faceVideoRef.current;
+      if (!videoEl || videoEl.readyState < 2 || videoEl.videoWidth === 0) return;
+
+      let canvas = faceCheckCanvasRef.current;
+      if (!canvas) {
+        canvas = document.createElement('canvas');
+        canvas.width = 160;
+        canvas.height = 120;
+        faceCheckCanvasRef.current = canvas;
+      }
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      if (!ctx) return;
+
+      ctx.drawImage(videoEl, 0, 0, 160, 120);
+
+      let faceDetected = false;
+
+      // 1. Native FaceDetector API when available
+      const FaceDetectorCtor = (window as any).FaceDetector;
+      if (FaceDetectorCtor && !faceDetectorBrokenRef.current) {
+        try {
+          if (!faceDetectorRef.current) {
+            faceDetectorRef.current = new FaceDetectorCtor({
+              fastMode: true,
+              maxDetectedFaces: 2,
+            });
+          }
+          const faces = await faceDetectorRef.current.detect(canvas);
+          if (Array.isArray(faces) && faces.length > 0) {
+            faceDetected = true;
+          }
+        } catch {
+          faceDetectorBrokenRef.current = true;
+        }
+      }
+
+      // 2. Pixel luminance, contrast & YCbCr skin-tone center-frame analysis
+      const imgData = ctx.getImageData(0, 0, 160, 120).data;
+      let sumY = 0;
+      let sumY2 = 0;
+      let totalCenterPixels = 0;
+      let skinPixels = 0;
+
+      for (let y = 10; y < 112; y += 2) {
+        for (let x = 24; x < 136; x += 2) {
+          const i = (y * 160 + x) * 4;
+          const r = imgData[i];
+          const g = imgData[i + 1];
+          const b = imgData[i + 2];
+
+          const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+          sumY += luma;
+          sumY2 += luma * luma;
+          totalCenterPixels++;
+
+          const cb = 128 - 0.168736 * r - 0.331264 * g + 0.5 * b;
+          const cr = 128 + 0.5 * r - 0.418688 * g - 0.081312 * b;
+          const chromaDiff = Math.max(r, g, b) - Math.min(r, g, b);
+
+          if (
+            luma > 38 &&
+            cb >= 77 &&
+            cb <= 132 &&
+            cr >= 133 &&
+            cr <= 176 &&
+            r > 55 &&
+            r >= b &&
+            chromaDiff > 10
+          ) {
+            skinPixels++;
+          }
+        }
+      }
+
+      const meanY = totalCenterPixels > 0 ? sumY / totalCenterPixels : 0;
+      const varianceY = totalCenterPixels > 0 ? Math.max(0, sumY2 / totalCenterPixels - meanY * meanY) : 0;
+      const stdY = Math.sqrt(varianceY);
+      const skinRatio = totalCenterPixels > 0 ? skinPixels / totalCenterPixels : 0;
+
+      // Covered/black/blank lens fails immediately; otherwise confirm face presence via FaceDetector or skin-tone coverage
+      const cameraBlocked = meanY < 16 || stdY < 9;
+      const present = !cameraBlocked && (faceDetected || (stdY >= 11 && skinRatio >= 0.032));
+
+      if (present) {
+        consecutiveMissingChecksRef.current = 0;
+        setFaceInFrame(true);
+      } else {
+        consecutiveMissingChecksRef.current += 1;
+        if (consecutiveMissingChecksRef.current >= 2) {
+          setFaceInFrame(false);
+          const now = Date.now();
+          if (now - lastFaceMissingWarnAtRef.current >= 10_000) {
+            lastFaceMissingWarnAtRef.current = now;
+            logProctorWarning(
+              'face_missing',
+              'Candidate left the camera frame or obscured the webcam.',
+              'high'
+            );
+          }
+        }
+      }
+    };
+
+    const presenceTimer = setInterval(checkPresence, 1000);
+    return () => clearInterval(presenceTimer);
+  }, [phase, config.proctoringEnabled, faceReady, logProctorWarning]);
 
   // Browser proctoring event listeners (tab switch, blur/site visit, fullscreen exit, copy/paste, right-click, devtools)
   useEffect(() => {
@@ -1087,6 +1323,49 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
     };
   }, [phase, config, logProctorWarning]);
 
+  // Warn before closing/refreshing tab mid-exam
+  useEffect(() => {
+    if (phase !== 'exam' || config.warnOnPageUnloadDuringExam === false) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [phase, config.warnOnPageUnloadDuringExam]);
+
+  // Idle inactivity alert monitor
+  useEffect(() => {
+    const idleLimitSec = Number(config.detectIdleInactivitySec) || 0;
+    if (phase !== 'exam' || !config.proctoringEnabled || idleLimitSec <= 0) return;
+    lastActivityAtRef.current = Date.now();
+    const bumpActivity = () => {
+      lastActivityAtRef.current = Date.now();
+    };
+    const events: (keyof WindowEventMap)[] = ['mousemove', 'mousedown', 'keydown', 'touchstart', 'scroll'];
+    events.forEach((ev) => window.addEventListener(ev, bumpActivity, { passive: true }));
+
+    const idleTimer = setInterval(() => {
+      if (phaseRef.current !== 'exam' || timerPaused) return;
+      const now = Date.now();
+      const idleMs = now - lastActivityAtRef.current;
+      const cooldownMs = Math.max(10_000, idleLimitSec * 1000);
+      if (idleMs >= idleLimitSec * 1000 && now - lastInactivityWarnAtRef.current >= cooldownMs) {
+        lastInactivityWarnAtRef.current = now;
+        logProctorWarning(
+          'inactivity',
+          `No examinee input detected for ${idleLimitSec} seconds.`,
+          'medium'
+        );
+      }
+    }, 1000);
+
+    return () => {
+      events.forEach((ev) => window.removeEventListener(ev, bumpActivity));
+      clearInterval(idleTimer);
+    };
+  }, [phase, timerPaused, config.proctoringEnabled, config.detectIdleInactivitySec, logProctorWarning]);
+
   // Total & Per-Question Countdown Timers
   useEffect(() => {
     if (phase !== 'exam' || timerPaused) return;
@@ -1097,7 +1376,7 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
         setTotalSecondsLeft((prev) => {
           if (prev <= 1) {
             if (config.autoSubmitOnExpiry) {
-              finalizeSubmission(false);
+              finalizeSubmissionRef.current(false);
             }
             return 0;
           }
@@ -1119,7 +1398,7 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
       }
     }, 1000);
     return () => clearInterval(interval);
-  }, [phase, timerPaused, config, currentPage, pages.length, finalizeSubmission]);
+  }, [phase, timerPaused, config, currentPage, pages.length]);
 
   useEffect(() => {
     if (phase === 'exam' && config.perQuestionTimerEnabled) {
@@ -1146,19 +1425,34 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
       ? 'text-xl'
       : 'text-base';
 
-  const answeredCount = activeQuestions.filter((q) => {
-    const a = answers[q.id];
-    if (a === undefined || a === null || a === '') return false;
-    if (Array.isArray(a) && a.length === 0) return false;
-    return true;
-  }).length;
+  const answeredCount = activeQuestions.filter((q) => !isEmptyAnswer(answers[q.id])).length;
+
+  const handleNextPage = () => {
+    if (config.requirePageAnsweredBeforeNext) {
+      const missingOnPage = currentPageQuestions.filter((q) => q.required && isEmptyAnswer(answers[q.id]));
+      if (missingOnPage.length > 0) {
+        showLiveBanner(
+          `Please answer all required questions on this page before proceeding (${missingOnPage.length} remaining).`,
+          4000
+        );
+        return;
+      }
+    }
+    setCurrentPage((p) => Math.min(pages.length - 1, p + 1));
+  };
 
   const triggerSubmitFlow = () => {
+    if (!isOnline) {
+      showLiveBanner(
+        'Internet connection required to finish and submit your exam. Your answers are preserved on screen — reconnect to submit.',
+        6000
+      );
+      return;
+    }
     if (config.requireAllAnsweredBeforeSubmit) {
-      const missingReq = activeQuestions.filter((q) => q.required && !answers[q.id]);
+      const missingReq = activeQuestions.filter((q) => q.required && isEmptyAnswer(answers[q.id]));
       if (missingReq.length > 0) {
-        setLiveBanner(`Please answer all required questions (${missingReq.length} remaining).`);
-        setTimeout(() => setLiveBanner(null), 4000);
+        showLiveBanner(`Please answer all required questions (${missingReq.length} remaining).`, 4000);
         return;
       }
     }
@@ -1226,6 +1520,29 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
           </div>
         )}
 
+        {config.requireHonorCodePledge && (
+          <label className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200/80 dark:border-slate-700/70 bg-white/60 dark:bg-slate-900/40 text-xs cursor-pointer">
+            <input
+              type="checkbox"
+              checked={honorPledgeAccepted}
+              onChange={(e) => setHonorPledgeAccepted(e.target.checked)}
+              className="mt-0.5 fq-checkbox"
+            />
+            <span>
+              I agree to complete this assessment honestly without unauthorized assistance, external sources, or impersonation.
+            </span>
+          </label>
+        )}
+
+        {!isOnline && (
+          <div className="p-3 text-xs text-red-700 bg-red-50/95 border border-red-200 rounded-xl flex items-start gap-2">
+            <WifiOff className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>
+              You are offline. Quiz takers must have an active internet connection to start and finish an exam.
+            </span>
+          </div>
+        )}
+
         {startError && (
           <div className="p-3 text-xs text-red-700 bg-red-50/90 border border-red-200 rounded-xl">
             {startError}
@@ -1234,10 +1551,15 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
 
         <button
           type="submit"
+          disabled={!isOnline || startingExam}
           style={{ backgroundColor: config.primaryAccentColor }}
-          className="w-full py-3 px-5 text-sm font-semibold text-white rounded-xl hover:opacity-95 transition-opacity shadow-sm"
+          className="w-full min-h-[44px] py-3 px-5 text-sm font-semibold text-white rounded-xl hover:opacity-95 transition-opacity shadow-sm disabled:opacity-50"
         >
-          {config.customStartButtonLabel || 'Start'}
+          {!isOnline
+            ? 'Internet Required to Start'
+            : startingExam
+            ? 'Starting Exam...'
+            : config.customStartButtonLabel || 'Start'}
         </button>
       </form>
     );
@@ -1288,14 +1610,14 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
           color: config.textColor,
           fontFamily: config.fontFamily,
         }}
-        className="min-h-screen flex flex-col justify-center p-6"
+        className="min-h-screen flex flex-col justify-center p-4 sm:p-6"
       >
-        <div className="max-w-5xl w-full mx-auto mb-6 flex items-center justify-between">
+        <div className="max-w-5xl w-full mx-auto mb-5 sm:mb-6 flex items-center justify-between">
           {onExit ? (
             <button
               type="button"
               onClick={onExit}
-              className="inline-flex items-center gap-1.5 text-xs font-medium opacity-70 hover:opacity-100"
+              className="inline-flex items-center gap-1.5 text-xs font-medium opacity-70 hover:opacity-100 min-h-[40px]"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
               Back to Workspace
@@ -1311,21 +1633,21 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
             style={{ backgroundColor: config.cardSurfaceColor }}
             className={`max-w-5xl w-full mx-auto grid grid-cols-1 lg:grid-cols-12 overflow-hidden border border-slate-200/80 ${radiusClass}`}
           >
-            <div className="lg:col-span-5 relative min-h-[260px]">
+            <div className="lg:col-span-5 relative min-h-[220px] sm:min-h-[260px]">
               <img
                 src={config.headerBannerImage || '/src/assets/images/quiz_cover_minimal_1796893547466.jpg'}
                 alt="Assessment cover"
                 referrerPolicy="no-referrer"
                 className="w-full h-full object-cover"
               />
-              <div className="absolute inset-0 bg-gradient-to-t from-slate-950/80 via-slate-950/30 to-transparent p-8 flex flex-col justify-end text-white">
-                <h1 className="text-2xl font-semibold leading-tight">
+              <div className="absolute inset-0 bg-gradient-to-t from-slate-950/80 via-slate-950/30 to-transparent p-6 sm:p-8 flex flex-col justify-end text-white">
+                <h1 className="text-xl sm:text-2xl font-semibold leading-tight">
                   {config.startHeroTitle || quiz.title}
                 </h1>
                 {quiz.description && <p className="text-xs text-slate-200 mt-2">{quiz.description}</p>}
               </div>
             </div>
-            <div className="lg:col-span-7 p-8 sm:p-10 space-y-5">
+            <div className="lg:col-span-7 p-5 sm:p-10 space-y-5">
               {metaLine}
               <p className="text-sm opacity-80 leading-relaxed">{config.startInstructions}</p>
               {proctorNotice}
@@ -1335,25 +1657,25 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
         ) : config.startTemplate === 'proctored_vault' ? (
           <div
             style={{ backgroundColor: config.cardSurfaceColor }}
-            className={`max-w-xl w-full mx-auto p-8 sm:p-10 border border-slate-200/80 space-y-6 ${radiusClass}`}
+            className={`max-w-xl w-full mx-auto p-5 sm:p-10 border border-slate-200/80 space-y-6 ${radiusClass}`}
           >
             <div className="flex items-center gap-3 pb-4 border-b border-slate-200/60">
-              <Lock className="w-5 h-5" style={{ color: config.primaryAccentColor }} />
-              <div>
-                <h1 className="text-xl font-semibold">{config.startHeroTitle || quiz.title}</h1>
+              <Lock className="w-5 h-5 shrink-0" style={{ color: config.primaryAccentColor }} />
+              <div className="min-w-0">
+                <h1 className="text-lg sm:text-xl font-semibold">{config.startHeroTitle || quiz.title}</h1>
                 {metaLine}
               </div>
             </div>
-            <div className="grid grid-cols-3 gap-3 text-xs">
-              <div className="p-3 rounded-lg border border-slate-200/70 space-y-1">
+            <div className="grid grid-cols-3 gap-2 sm:gap-3 text-xs">
+              <div className="p-2.5 sm:p-3 rounded-lg border border-slate-200/70 space-y-1">
                 <Camera className="w-4 h-4 opacity-70" />
                 <div className="font-medium">Face Feed</div>
               </div>
-              <div className="p-3 rounded-lg border border-slate-200/70 space-y-1">
+              <div className="p-2.5 sm:p-3 rounded-lg border border-slate-200/70 space-y-1">
                 <Monitor className="w-4 h-4 opacity-70" />
                 <div className="font-medium">Screen Share</div>
               </div>
-              <div className="p-3 rounded-lg border border-slate-200/70 space-y-1">
+              <div className="p-2.5 sm:p-3 rounded-lg border border-slate-200/70 space-y-1">
                 <Mic className="w-4 h-4 opacity-70" />
                 <div className="font-medium">Audio Check</div>
               </div>
@@ -1364,11 +1686,11 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
         ) : config.startTemplate === 'academic_briefing' ? (
           <div
             style={{ backgroundColor: config.cardSurfaceColor }}
-            className={`max-w-2xl w-full mx-auto p-8 sm:p-10 border border-slate-200/80 space-y-6 ${radiusClass}`}
+            className={`max-w-2xl w-full mx-auto p-5 sm:p-10 border border-slate-200/80 space-y-6 ${radiusClass}`}
           >
             <div className="space-y-2 pb-4 border-b border-slate-200/60">
               <div className="text-xs font-medium opacity-60">Formal Assessment Briefing</div>
-              <h1 className="text-2xl font-semibold">{config.startHeroTitle || quiz.title}</h1>
+              <h1 className="text-xl sm:text-2xl font-semibold">{config.startHeroTitle || quiz.title}</h1>
               {metaLine}
             </div>
             <div className="text-sm opacity-80 leading-relaxed space-y-2">
@@ -1388,7 +1710,7 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
           /* minimal_gate & executive_card */
           <div
             style={{ backgroundColor: config.cardSurfaceColor }}
-            className={`max-w-lg w-full mx-auto p-8 sm:p-10 border border-slate-200/80 space-y-6 ${radiusClass}`}
+            className={`max-w-lg w-full mx-auto p-5 sm:p-10 border border-slate-200/80 space-y-6 ${radiusClass}`}
           >
             <div className="space-y-2">
               <h1 className="text-2xl font-semibold tracking-tight">
@@ -1430,40 +1752,51 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
         {/* Sticky Exam Header */}
         <header
           style={{ backgroundColor: config.cardSurfaceColor }}
-          className="sticky top-0 z-30 border-b border-slate-200/70 backdrop-blur-md px-6 py-3.5 shadow-xs"
+          className={`sticky top-0 z-30 backdrop-blur-md px-3.5 sm:px-6 py-2.5 sm:py-3.5 shadow-xs ${
+            config.enableHighContrastMode
+              ? 'border-b-2 border-slate-900 dark:border-white'
+              : 'border-b border-slate-200/70'
+          }`}
         >
-          <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-4">
-            <div className="flex items-center gap-3 min-w-0">
+          <div className="max-w-4xl mx-auto flex flex-wrap items-center justify-between gap-2.5 sm:gap-4">
+            <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 max-w-full sm:max-w-[45%]">
               <FrostLogo size="xs" showWordmark={false} />
               <div className="min-w-0">
-                <h1 className="text-base font-semibold truncate">{quiz.title}</h1>
-                <div className="text-xs opacity-70 truncate">
-                  {candidateName} &middot; {candidateEmail}
+                <h1 className="text-sm sm:text-base font-semibold truncate">{quiz.title}</h1>
+                <div className="text-[11px] sm:text-xs opacity-70 truncate">
+                  {candidateName} &middot; {answeredCount}/{activeQuestions.length} answered
                 </div>
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-4">
+            <div className="flex flex-wrap items-center gap-2 sm:gap-3 ml-auto">
               {config.proctoringEnabled && (
-                <div className="flex items-center gap-2 text-xs">
-                  <span className="inline-flex items-center gap-1 font-medium text-emerald-700">
+                <div className="flex items-center gap-1.5 text-[11px] sm:text-xs">
+                  <span className="hidden sm:inline-flex items-center gap-1 font-medium text-emerald-700">
                     <Eye className="w-3.5 h-3.5" />
                     Proctored
                   </span>
-                  <span aria-hidden="true">&middot;</span>
+                  <span className="hidden sm:inline" aria-hidden="true">&middot;</span>
                   <span
                     className={`font-mono tabular-nums font-semibold ${
                       warnings.length > 0 ? 'text-red-600' : 'opacity-70'
                     }`}
                   >
-                    Warnings: {warnings.length}/{config.maxProctorWarnings}
+                    Warn {warnings.length}/{config.maxProctorWarnings}
                   </span>
                 </div>
               )}
 
+              {config.showElapsedTimeToCandidate && (
+                <div className="inline-flex items-center gap-1 text-[11px] sm:text-xs font-mono tabular-nums px-2 py-1 rounded-md border border-slate-200/80 opacity-85">
+                  <span className="hidden sm:inline">Elapsed:</span>
+                  <span>{formatClock(elapsedSeconds)}</span>
+                </div>
+              )}
+
               {config.perQuestionTimerEnabled && (
-                <div className="inline-flex items-center gap-1.5 text-xs font-mono tabular-nums px-2.5 py-1 rounded-md border border-slate-200/80">
-                  <span>Question:</span>
+                <div className="inline-flex items-center gap-1 text-[11px] sm:text-xs font-mono tabular-nums px-2 py-1 rounded-md border border-slate-200/80">
+                  <span className="hidden sm:inline">Q:</span>
                   <span className={questionSecondsLeft <= 10 ? 'text-red-600 font-semibold' : ''}>
                     {formatClock(questionSecondsLeft)}
                   </span>
@@ -1472,13 +1805,13 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
 
               {config.enableTimer && (
                 <div
-                  className={`inline-flex items-center gap-1.5 text-sm font-mono tabular-nums font-semibold px-3 py-1 rounded-md border ${
+                  className={`inline-flex items-center gap-1.5 text-xs sm:text-sm font-mono tabular-nums font-semibold px-2.5 py-1 rounded-md border ${
                     isLowTime
                       ? 'border-red-300 bg-red-50 text-red-700'
                       : 'border-slate-200/80'
                   }`}
                 >
-                  <Clock className="w-4 h-4" />
+                  <Clock className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                   <span>{formatClock(totalSecondsLeft)}</span>
                   {config.allowPauseTimer && (
                     <button
@@ -1494,19 +1827,19 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
 
               <button
                 type="button"
-                disabled={submitting}
+                disabled={submitting || !isOnline}
                 onClick={triggerSubmitFlow}
                 style={{ backgroundColor: config.primaryAccentColor }}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white rounded-lg hover:opacity-95 whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 px-3 sm:px-4 min-h-[38px] py-1.5 text-xs font-semibold text-white rounded-lg hover:opacity-95 whitespace-nowrap shrink-0 disabled:opacity-50"
               >
                 <Send className="w-3.5 h-3.5" />
-                {submitting ? 'Submitting...' : 'Submit Exam'}
+                {!isOnline ? 'Offline' : submitting ? 'Submitting...' : 'Submit'}
               </button>
             </div>
           </div>
 
           {config.showQuizProgressBar && (
-            <div className="max-w-6xl mx-auto mt-3">
+            <div className="max-w-4xl mx-auto mt-2.5">
               <div className="h-1.5 w-full bg-slate-200/70 rounded-full overflow-hidden">
                 <div
                   style={{
@@ -1520,17 +1853,21 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
           )}
         </header>
 
-        {/* Live Warning Banner */}
-        {(liveBanner || examLockedMessage) && (
-          <div className="sticky top-[68px] z-30 bg-red-600 text-white px-6 py-2.5 text-xs font-medium text-center flex items-center justify-center gap-2 shadow-md">
-            <AlertTriangle className="w-4 h-4 shrink-0" />
-            <span>{examLockedMessage || liveBanner}</span>
+        {/* Live Offline / Warning Banner */}
+        {(!isOnline || liveBanner || examLockedMessage) && (
+          <div className="sticky top-[60px] z-30 bg-red-600 text-white px-4 py-2 text-xs font-medium text-center flex items-center justify-center gap-2 shadow-md">
+            {!isOnline ? <WifiOff className="w-4 h-4 shrink-0" /> : <AlertTriangle className="w-4 h-4 shrink-0" />}
+            <span>
+              {!isOnline
+                ? 'Connection lost. Internet is required to finish and submit your exam — answers remain safe on screen.'
+                : examLockedMessage || liveBanner}
+            </span>
           </div>
         )}
 
         {/* Offscreen-Decoded Screen Capture Video + Compact Self-View Proctor Feed */}
         {config.proctoringEnabled && (
-          <div className="fixed bottom-4 right-4 z-40 flex items-end gap-2">
+          <div className="fixed bottom-3 right-3 sm:bottom-4 sm:right-4 z-40 flex items-end gap-2">
             <video
               ref={screenVideoRef}
               muted
@@ -1538,15 +1875,30 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
               onLoadedData={pushLiveFrameNow}
               className="w-px h-px opacity-0 pointer-events-none fixed bottom-0 right-0"
             />
-            <div className="w-40 rounded-xl overflow-hidden border border-slate-300/80 bg-slate-900 shadow-lg">
-              <video
-                ref={faceVideoRef}
-                muted
-                playsInline
-                onLoadedData={pushLiveFrameNow}
-                className="w-full h-24 object-cover"
-              />
-              <div className="px-2 py-1.5 text-[10px] text-slate-200 flex items-center justify-between gap-1 bg-slate-950/90">
+            <div
+              className={`w-32 sm:w-40 rounded-xl overflow-hidden border bg-slate-900 shadow-lg transition-colors ${
+                faceReady && !faceInFrame ? 'border-red-500 ring-2 ring-red-500/40' : 'border-slate-300/80'
+              }`}
+            >
+              <div className="relative">
+                <video
+                  ref={faceVideoRef}
+                  muted
+                  playsInline
+                  onLoadedData={pushLiveFrameNow}
+                  className="w-full h-20 sm:h-24 object-cover"
+                />
+                {faceReady && (
+                  <span
+                    className={`absolute top-1 left-1 px-1.5 py-0.5 rounded text-[9px] font-mono font-semibold ${
+                      faceInFrame ? 'bg-emerald-950/80 text-emerald-300' : 'bg-red-600 text-white'
+                    }`}
+                  >
+                    {faceInFrame ? 'In Frame' : 'Left Frame!'}
+                  </span>
+                )}
+              </div>
+              <div className="px-2 py-1 text-[10px] text-slate-200 flex items-center justify-between gap-1 bg-slate-950/90">
                 <button
                   type="button"
                   onClick={() => {
@@ -1555,7 +1907,7 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
                   className={faceReady ? 'text-emerald-400 font-medium' : 'text-amber-300 underline'}
                   title={faceReady ? 'Camera active' : 'Click to enable camera'}
                 >
-                  {faceReady ? 'Cam Live' : 'Enable Cam'}
+                  {faceReady ? 'Cam' : 'Enable'}
                 </button>
                 <button
                   type="button"
@@ -1565,7 +1917,7 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
                   className={screenReady ? 'text-emerald-400 font-medium' : 'text-amber-300 underline'}
                   title={screenReady ? 'Screen sharing active' : 'Click to share screen'}
                 >
-                  {screenReady ? 'Scr On' : 'Share Scr'}
+                  {screenReady ? 'Scr' : 'Share'}
                 </button>
                 <button
                   type="button"
@@ -1575,17 +1927,16 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
                   className={micReady ? 'text-emerald-400 font-medium' : 'text-amber-300 underline'}
                   title={micReady ? 'Microphone active' : 'Click to enable mic'}
                 >
-                  {micReady ? 'Mic On' : 'Mic'}
+                  {micReady ? 'Mic' : 'Mic Off'}
                 </button>
               </div>
             </div>
           </div>
         )}
 
-        {/* Main Exam Layout */}
-        <main className="flex-1 max-w-6xl w-full mx-auto px-6 py-8 grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-          {/* Questions Column */}
-          <div className={config.showQuestionNavigator ? 'lg:col-span-9 space-y-6' : 'lg:col-span-12 space-y-6'}>
+        {/* Main Exam Layout (Clean Single-Column Flow without Grid Boxes) */}
+        <main className="flex-1 max-w-3xl w-full mx-auto px-3.5 sm:px-6 py-5 sm:py-8 pb-32 sm:pb-12">
+          <div className="space-y-5 sm:space-y-6">
             {currentPageQuestions.map((q) => {
               const globalIdx = activeQuestions.findIndex((item) => item.id === q.id);
               const inlineGrade = checkedInline[q.id];
@@ -1598,7 +1949,11 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
                 <div
                   key={q.id}
                   style={{ backgroundColor: config.cardSurfaceColor }}
-                  className={`p-6 sm:p-7 border border-slate-200/80 space-y-5 ${radiusClass}`}
+                  className={`p-4 sm:p-7 space-y-5 ${radiusClass} ${
+                    config.enableHighContrastMode
+                      ? 'border-2 border-slate-900 dark:border-white shadow-sm'
+                      : 'border border-slate-200/80'
+                  }`}
                 >
                   {/* Question Header */}
                   <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200/50">
@@ -1612,6 +1967,12 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
                         <>
                           <span aria-hidden="true">&middot;</span>
                           <span className="font-mono tabular-nums">{q.points} pts</span>
+                        </>
+                      )}
+                      {config.showDifficultyBadgeToCandidate && (
+                        <>
+                          <span aria-hidden="true">&middot;</span>
+                          <span className="capitalize font-medium">{q.difficulty || 'medium'}</span>
                         </>
                       )}
                       {config.adaptiveDifficultyHint && q.difficulty === 'hard' && (
@@ -1726,12 +2087,12 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
             })}
 
             {/* Pagination Controls */}
-            <div className="flex items-center justify-between pt-2">
+            <div className="flex items-center justify-between gap-2 pt-2">
               <button
                 type="button"
                 disabled={currentPage === 0 || !config.allowBackNavigation}
                 onClick={() => setCurrentPage((p) => Math.max(0, p - 1))}
-                className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-medium border border-slate-300/80 rounded-lg disabled:opacity-40"
+                className="inline-flex items-center gap-1.5 px-3.5 sm:px-4 min-h-[42px] py-2 text-xs font-medium border border-slate-300/80 rounded-lg disabled:opacity-40"
               >
                 <ArrowLeft className="w-4 h-4" />
                 Previous
@@ -1744,9 +2105,9 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
               {currentPage < pages.length - 1 ? (
                 <button
                   type="button"
-                  onClick={() => setCurrentPage((p) => Math.min(pages.length - 1, p + 1))}
+                  onClick={handleNextPage}
                   style={{ backgroundColor: config.primaryAccentColor }}
-                  className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-semibold text-white rounded-lg"
+                  className="inline-flex items-center gap-1.5 px-4 min-h-[42px] py-2 text-xs font-semibold text-white rounded-lg"
                 >
                   Next
                   <ArrowRight className="w-4 h-4" />
@@ -1754,67 +2115,17 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
               ) : (
                 <button
                   type="button"
-                  disabled={submitting}
+                  disabled={submitting || !isOnline}
                   onClick={triggerSubmitFlow}
                   style={{ backgroundColor: config.primaryAccentColor }}
-                  className="inline-flex items-center gap-1.5 px-5 py-2.5 text-xs font-semibold text-white rounded-lg"
+                  className="inline-flex items-center gap-1.5 px-4 sm:px-5 min-h-[42px] py-2 text-xs font-semibold text-white rounded-lg disabled:opacity-50"
                 >
                   <Send className="w-4 h-4" />
-                  {submitting ? 'Submitting...' : 'Finish & Submit'}
+                  {!isOnline ? 'Reconnect to Submit' : submitting ? 'Submitting...' : 'Finish & Submit'}
                 </button>
               )}
             </div>
           </div>
-
-          {/* Right Question Navigator Sidebar */}
-          {config.showQuestionNavigator && (
-            <aside
-              style={{ backgroundColor: config.cardSurfaceColor }}
-              className={`lg:col-span-3 p-5 border border-slate-200/80 space-y-4 sticky top-24 ${radiusClass}`}
-            >
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-semibold">Question Navigator</span>
-                <span className="font-mono tabular-nums opacity-70">
-                  {answeredCount}/{activeQuestions.length}
-                </span>
-              </div>
-              <div className="grid grid-cols-5 gap-2">
-                {activeQuestions.map((q, idx) => {
-                  const answered =
-                    answers[q.id] !== undefined &&
-                    answers[q.id] !== '' &&
-                    (!Array.isArray(answers[q.id]) || answers[q.id].length > 0);
-                  const flagged = flaggedIds.has(q.id);
-                  const targetPage = pages.findIndex((pg) => pg.some((item) => item.id === q.id));
-                  const isCurrent = targetPage === currentPage;
-                  return (
-                    <button
-                      key={q.id}
-                      type="button"
-                      disabled={!config.allowBackNavigation && targetPage < currentPage}
-                      onClick={() => {
-                        if (targetPage >= 0) setCurrentPage(targetPage);
-                      }}
-                      style={{
-                        backgroundColor: answered ? config.primaryAccentColor : undefined,
-                        borderColor: isCurrent ? config.primaryAccentColor : undefined,
-                      }}
-                      className={`h-9 text-xs font-mono font-medium rounded-md border transition-colors relative ${
-                        answered
-                          ? 'text-white border-transparent'
-                          : 'border-slate-200/80 opacity-85 hover:opacity-100'
-                      } ${isCurrent ? 'ring-2 ring-offset-1 ring-sky-500/40' : ''}`}
-                    >
-                      {idx + 1}
-                      {flagged && (
-                        <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-amber-500 border border-white" />
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-            </aside>
-          )}
         </main>
 
         {/* CROSSCHECKING BEFORE SUBMISSION MODAL */}
@@ -1851,10 +2162,7 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
 
               <div className="max-h-56 overflow-y-auto divide-y divide-slate-200/50 dark:divide-slate-800/60 border border-slate-200/70 dark:border-slate-800/70 rounded-xl bg-white/40 dark:bg-slate-950/40">
                 {activeQuestions.map((q, idx) => {
-                  const hasAns =
-                    answers[q.id] !== undefined &&
-                    answers[q.id] !== '' &&
-                    (!Array.isArray(answers[q.id]) || answers[q.id].length > 0);
+                  const hasAns = !isEmptyAnswer(answers[q.id]);
                   const flagged = flaggedIds.has(q.id);
                   const targetPage = pages.findIndex((pg) => pg.some((item) => item.id === q.id));
                   return (
@@ -1899,12 +2207,12 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
                 </button>
                 <button
                   type="button"
-                  disabled={submitting}
+                  disabled={submitting || !isOnline}
                   onClick={() => finalizeSubmission(false)}
                   style={{ backgroundColor: config.primaryAccentColor }}
-                  className="px-4 py-2 text-xs font-semibold text-white rounded-xl"
+                  className="px-4 min-h-[40px] py-2 text-xs font-semibold text-white rounded-xl disabled:opacity-50"
                 >
-                  {submitting ? 'Submitting...' : 'Confirm Final Submit'}
+                  {!isOnline ? 'Reconnect to Submit' : submitting ? 'Submitting...' : 'Confirm Final Submit'}
                 </button>
               </div>
             </div>
@@ -1932,13 +2240,13 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
         color: config.textColor,
         fontFamily: config.fontFamily,
       }}
-      className="min-h-screen py-10 px-6"
+      className="min-h-screen py-6 sm:py-10 px-4 sm:px-6"
     >
-      <div className="max-w-4xl mx-auto space-y-8">
+      <div className="max-w-4xl mx-auto space-y-6 sm:space-y-8">
         {/* Score Display Card by Configured Template */}
         <div
           style={{ backgroundColor: config.cardSurfaceColor }}
-          className={`p-8 border border-slate-200/80 space-y-6 ${radiusClass}`}
+          className={`p-5 sm:p-8 border border-slate-200/80 space-y-6 ${radiusClass}`}
         >
           {heldForApproval ? (
             <div className="text-center space-y-3 py-6">
@@ -1956,7 +2264,9 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
               <p className="text-sm opacity-75">
                 Completed <strong>{quiz.title}</strong> with a score of{' '}
                 <span className="font-mono font-semibold">
-                  {finalSubmission.score} / {finalSubmission.maxScore} ({pct}%)
+                  {config.showPointTotalOnScore !== false
+                    ? `${finalSubmission.score} / ${finalSubmission.maxScore} (${pct}%)`
+                    : `${pct}%`}
                 </span>
               </p>
               <div className="flex flex-wrap justify-center gap-6 pt-3 text-xs font-mono opacity-75">
@@ -1996,9 +2306,14 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
                   {finalSubmission.candidateName} &middot; {finalSubmission.candidateEmail}
                 </p>
                 <div className="text-sm font-mono tabular-nums pt-1">
-                  Score: <strong>{finalSubmission.score}</strong> / {finalSubmission.maxScore} pts
+                  {config.showPointTotalOnScore !== false && (
+                    <>
+                      Score: <strong>{finalSubmission.score}</strong> / {finalSubmission.maxScore} pts
+                      {config.showTimeSpentBreakdown && ' · '}
+                    </>
+                  )}
                   {config.showTimeSpentBreakdown && (
-                    <> &middot; Time: {formatClock(finalSubmission.timeSpentSeconds)}</>
+                    <>Time: {formatClock(finalSubmission.timeSpentSeconds)}</>
                   )}
                 </div>
                 {config.showPassFailVerdict && (
@@ -2034,12 +2349,14 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
               </div>
 
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-                <div>
-                  <div className="text-xs opacity-65">Final Score</div>
-                  <div className="text-2xl font-mono font-semibold tabular-nums mt-0.5">
-                    {finalSubmission.score} / {finalSubmission.maxScore}
+                {config.showPointTotalOnScore !== false && (
+                  <div>
+                    <div className="text-xs opacity-65">Final Score</div>
+                    <div className="text-2xl font-mono font-semibold tabular-nums mt-0.5">
+                      {finalSubmission.score} / {finalSubmission.maxScore}
+                    </div>
                   </div>
-                </div>
+                )}
                 <div>
                   <div className="text-xs opacity-65">Percentage</div>
                   <div className="text-2xl font-mono font-semibold tabular-nums mt-0.5">{pct}%</div>

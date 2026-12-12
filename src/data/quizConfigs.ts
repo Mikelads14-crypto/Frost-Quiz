@@ -62,7 +62,7 @@ export const THEME_PRESETS: Record<
 };
 
 export const DEFAULT_QUIZ_CONFIG: QuizConfig = {
-  // 1. Timing & Expiry (12)
+  // 1. Timing & Expiry (13)
   enableTimer: true,
   totalTimeMinutes: 30,
   perQuestionTimerEnabled: false,
@@ -75,8 +75,9 @@ export const DEFAULT_QUIZ_CONFIG: QuizConfig = {
   showCountdownWarningAtSec: 120,
   allowPauseTimer: false,
   trackTimePerQuestion: true,
+  showElapsedTimeToCandidate: false,
 
-  // 2. Proctoring & Surveillance (12)
+  // 2. Proctoring & Surveillance (13)
   proctoringEnabled: true,
   requireWebcam: true,
   requireScreenShare: true,
@@ -89,8 +90,9 @@ export const DEFAULT_QUIZ_CONFIG: QuizConfig = {
   detectMultipleMonitors: false,
   logVisitedSitesAndUrls: true,
   liveStreamIntervalSec: 4,
+  detectIdleInactivitySec: 0,
 
-  // 3. Proctor Limits & Enforcement (12)
+  // 3. Proctor Limits & Enforcement (13)
   maxProctorWarnings: 5,
   maxTabSwitches: 3,
   maxFullscreenExits: 2,
@@ -103,8 +105,9 @@ export const DEFAULT_QUIZ_CONFIG: QuizConfig = {
   deductPointsPerWarning: 0,
   lockBrowserKeyboardShortcuts: true,
   allowCreatorLiveTerminate: true,
+  playChimeOnProctorWarning: true,
 
-  // 4. Theming & Visual Identity (12)
+  // 4. Theming & Visual Identity (13)
   themePreset: 'arctic_slate',
   primaryAccentColor: '#0284c7',
   canvasBackgroundColor: '#f8fafc',
@@ -117,22 +120,24 @@ export const DEFAULT_QUIZ_CONFIG: QuizConfig = {
   radioCheckboxHoverTint: '#e0f2fe',
   headerBannerImage: '',
   showQuizProgressBar: true,
+  enableHighContrastMode: false,
 
-  // 5. Layout, Pagination & Input Styles (12)
+  // 5. Layout, Pagination & Input Styles (13)
   paginationMode: 'one_per_page',
   questionsPerPage: 5,
   radioButtonLayout: 'vertical',
   checkboxLayout: 'vertical',
   allowBackNavigation: true,
-  showQuestionNavigator: true,
+  showQuestionNavigator: false,
   allowFlagForReview: true,
   askCrosscheckBeforeSubmit: true,
   requireAllAnsweredBeforeSubmit: false,
   showQuestionNumbers: true,
   showPointsPerQuestionBadge: true,
   compactOptionSpacing: false,
+  requirePageAnsweredBeforeNext: false,
 
-  // 6. Question Pool & Randomization (12)
+  // 6. Question Pool & Randomization (13)
   useQuestionPool: false,
   questionPoolCount: 10,
   randomizeQuestions: false,
@@ -145,8 +150,9 @@ export const DEFAULT_QUIZ_CONFIG: QuizConfig = {
   adaptiveDifficultyHint: false,
   minQuestionsRequired: 1,
   showPoolCountOnStart: true,
+  showDifficultyBadgeToCandidate: false,
 
-  // 7. Grading, Points & Decimals (12)
+  // 7. Grading, Points & Decimals (13)
   gradingMode: 'hybrid',
   defaultPointsPerQuestion: 2,
   allowDecimalPoints: true,
@@ -159,8 +165,9 @@ export const DEFAULT_QUIZ_CONFIG: QuizConfig = {
   aiGradingStrictness: 'balanced',
   aiGradingModel: 'frost-1.5',
   requireCreatorApprovalToRelease: false,
+  clampMinimumScoreZero: true,
 
-  // 8. Corrections & Feedback Timing (12)
+  // 8. Corrections & Feedback Timing (13)
   correctionTiming: 'at_end',
   showCorrectAnswerKey: true,
   showDetailedExplanation: true,
@@ -173,8 +180,9 @@ export const DEFAULT_QUIZ_CONFIG: QuizConfig = {
   showTimeSpentBreakdown: true,
   allowCandidateDownloadSummary: true,
   customCompletionMessage: 'Your submission has been recorded and sent directly to the assessment creator.',
+  showPointTotalOnScore: true,
 
-  // 9. Templates: Start Screen & Score Display (12)
+  // 9. Templates: Start Screen & Score Display (13)
   startTemplate: 'minimal_gate',
   scoreTemplate: 'precision_ledger',
   startHeroTitle: '',
@@ -187,8 +195,9 @@ export const DEFAULT_QUIZ_CONFIG: QuizConfig = {
   showGradeLetterOnScore: true,
   showPercentileRankOnScore: false,
   showCertificateSerial: true,
+  requireHonorCodePledge: false,
 
-  // 10. Access, Attempts & Link Sharing (12)
+  // 10. Access, Attempts & Link Sharing (13)
   maxResponsesPerUser: 1,
   maxTotalResponses: 0,
   linkFormatMode: 'short',
@@ -201,6 +210,7 @@ export const DEFAULT_QUIZ_CONFIG: QuizConfig = {
   allowResumeOnRefresh: true,
   anonymizeCandidateInExport: false,
   collectBrowserEnvironmentMeta: true,
+  warnOnPageUnloadDuringExam: true,
 };
 
 export type ConfigFieldType =
@@ -232,7 +242,7 @@ export interface ConfigSectionSpec {
   fields: ConfigFieldSpec[];
 }
 
-// 10 Sections x 12 Configs = 120 Complete Working Configurations
+// 10 Sections x 13 Configs = 130 Complete Working Configurations
 export const QUIZ_CONFIG_SECTIONS: ConfigSectionSpec[] = [
   {
     id: 'timing',
@@ -251,6 +261,7 @@ export const QUIZ_CONFIG_SECTIONS: ConfigSectionSpec[] = [
       { key: 'showCountdownWarningAtSec', label: 'Low-Time Alert Threshold (Sec)', description: 'Highlight the clock when remaining seconds drop below this threshold.', type: 'number', min: 10, max: 1800 },
       { key: 'allowPauseTimer', label: 'Allow Timer Pause', description: 'Let examinees pause and resume the exam timer.', type: 'toggle' },
       { key: 'trackTimePerQuestion', label: 'Track Time Per Question', description: 'Capture exact time spent per item for creator analytics.', type: 'toggle' },
+      { key: 'showElapsedTimeToCandidate', label: 'Show Elapsed Time Clock', description: 'Display a live elapsed stopwatch alongside the countdown timer during the exam.', type: 'toggle' },
     ],
   },
   {
@@ -270,6 +281,7 @@ export const QUIZ_CONFIG_SECTIONS: ConfigSectionSpec[] = [
       { key: 'detectMultipleMonitors', label: 'Detect Extended Displays', description: 'Flag when multi-monitor screen configuration is detected.', type: 'toggle' },
       { key: 'logVisitedSitesAndUrls', label: 'Log External Site / Window Visits', description: 'Record away duration, window focus switches, and visited sites in analytics.', type: 'toggle' },
       { key: 'liveStreamIntervalSec', label: 'Live Stream Cadence (Seconds)', description: 'Frequency of live webcam and screen frame broadcasts to creator.', type: 'number', min: 1, max: 30 },
+      { key: 'detectIdleInactivitySec', label: 'Idle Inactivity Alert (Sec)', description: 'Log an inactivity warning if no keyboard, mouse, or touch input occurs for N seconds (0 = Off).', type: 'number', min: 0, max: 600 },
     ],
   },
   {
@@ -300,6 +312,7 @@ export const QUIZ_CONFIG_SECTIONS: ConfigSectionSpec[] = [
       { key: 'deductPointsPerWarning', label: 'Penalty Points Per Warning', description: 'Decimal points deducted from total score per warning.', type: 'decimal', min: 0, max: 50, step: 0.25 },
       { key: 'lockBrowserKeyboardShortcuts', label: 'Lock Browser Print / Save Keys', description: 'Intercept Ctrl+P, Ctrl+S, and PrintScreen shortcuts.', type: 'toggle' },
       { key: 'allowCreatorLiveTerminate', label: 'Allow Live Creator Termination', description: 'Enable creator to remotely end an examinee session from Live Monitor.', type: 'toggle' },
+      { key: 'playChimeOnProctorWarning', label: 'Play Alert Chime on Warning', description: 'Sound a subtle audio tone when a proctoring violation is triggered.', type: 'toggle' },
     ],
   },
   {
@@ -366,6 +379,7 @@ export const QUIZ_CONFIG_SECTIONS: ConfigSectionSpec[] = [
       { key: 'radioCheckboxHoverTint', label: 'Option Hover Highlight Tint', description: 'Subtle background tint when hovering over selectable options.', type: 'color' },
       { key: 'headerBannerImage', label: 'Custom Header Banner URL', description: 'Optional cover image shown at the top of the quiz.', type: 'text', placeholder: '/src/assets/images/...' },
       { key: 'showQuizProgressBar', label: 'Show Exam Progress Bar', description: 'Display completion progress bar across the top of the exam.', type: 'toggle' },
+      { key: 'enableHighContrastMode', label: 'High-Contrast Exam Borders', description: 'Boost border contrast and button emphasis for accessible exam readability.', type: 'toggle' },
     ],
   },
   {
@@ -419,6 +433,7 @@ export const QUIZ_CONFIG_SECTIONS: ConfigSectionSpec[] = [
       { key: 'showQuestionNumbers', label: 'Show Question Numbering', description: 'Display sequential Q1, Q2... indicators.', type: 'toggle' },
       { key: 'showPointsPerQuestionBadge', label: 'Display Points Per Question', description: 'Show how many points each question is worth.', type: 'toggle' },
       { key: 'compactOptionSpacing', label: 'Compact Option Density', description: 'Use tighter vertical padding between answer choices.', type: 'toggle' },
+      { key: 'requirePageAnsweredBeforeNext', label: 'Require Page Completion Before Next', description: 'Require all required questions on the current page to be answered before advancing.', type: 'toggle' },
     ],
   },
   {
@@ -438,6 +453,7 @@ export const QUIZ_CONFIG_SECTIONS: ConfigSectionSpec[] = [
       { key: 'adaptiveDifficultyHint', label: 'Highlight Hard Questions', description: 'Display difficulty indicator beside challenging questions.', type: 'toggle' },
       { key: 'minQuestionsRequired', label: 'Minimum Questions to Publish', description: 'Guardrail preventing empty quizzes from publishing.', type: 'number', min: 1, max: 100 },
       { key: 'showPoolCountOnStart', label: 'Show Question Count on Start', description: 'Display how many questions will be presented on the start screen.', type: 'toggle' },
+      { key: 'showDifficultyBadgeToCandidate', label: 'Show Question Difficulty Badge', description: 'Display Easy, Medium, or Hard difficulty badge on each exam question.', type: 'toggle' },
     ],
   },
   {
@@ -519,6 +535,7 @@ export const QUIZ_CONFIG_SECTIONS: ConfigSectionSpec[] = [
         ],
       },
       { key: 'requireCreatorApprovalToRelease', label: 'Hold Scores Until Creator Releases', description: 'Hide numeric score until the creator reviews and marks it.', type: 'toggle' },
+      { key: 'clampMinimumScoreZero', label: 'Floor Minimum Score at Zero', description: 'Prevent negative marking penalties from dropping final score below 0.', type: 'toggle' },
     ],
   },
   {
@@ -549,6 +566,7 @@ export const QUIZ_CONFIG_SECTIONS: ConfigSectionSpec[] = [
       { key: 'showTimeSpentBreakdown', label: 'Show Completion Duration', description: 'Display total time elapsed on the result screen.', type: 'toggle' },
       { key: 'allowCandidateDownloadSummary', label: 'Allow Result Summary Print', description: 'Provide a print/save summary button on the result screen.', type: 'toggle' },
       { key: 'customCompletionMessage', label: 'Custom Completion Message', description: 'Closing note shown to candidates upon submission.', type: 'textarea', placeholder: 'Thank you for completing this assessment.' },
+      { key: 'showPointTotalOnScore', label: 'Show Raw Points on Result Card', description: 'Display earned / maximum point totals alongside percentage on the score card.', type: 'toggle' },
     ],
   },
   {
@@ -592,6 +610,7 @@ export const QUIZ_CONFIG_SECTIONS: ConfigSectionSpec[] = [
       { key: 'showGradeLetterOnScore', label: 'Display Letter Grade (A–F)', description: 'Include a letter grade alongside numeric score and percentage.', type: 'toggle' },
       { key: 'showPercentileRankOnScore', label: 'Display Mastery Band', description: 'Show qualitative mastery band (Distinction / Proficient / Developing).', type: 'toggle' },
       { key: 'showCertificateSerial', label: 'Include Verification Serial ID', description: 'Print unique attempt verification code on result templates.', type: 'toggle' },
+      { key: 'requireHonorCodePledge', label: 'Require Integrity Pledge on Start', description: 'Require examinees to check an academic honor code checkbox before starting.', type: 'toggle' },
     ],
   },
   {
@@ -621,6 +640,7 @@ export const QUIZ_CONFIG_SECTIONS: ConfigSectionSpec[] = [
       { key: 'allowResumeOnRefresh', label: 'Auto-Save Draft Progress', description: 'Preserve candidate answers locally if the browser refreshes.', type: 'toggle' },
       { key: 'anonymizeCandidateInExport', label: 'Mask Emails in CSV Exports', description: 'Partially redact candidate email addresses when downloading reports.', type: 'toggle' },
       { key: 'collectBrowserEnvironmentMeta', label: 'Record Browser Metadata', description: 'Include viewport and user-agent summary in submission telemetry.', type: 'toggle' },
+      { key: 'warnOnPageUnloadDuringExam', label: 'Warn Before Closing Exam Tab', description: 'Prompt browser confirmation if the examinee tries to refresh or close mid-exam.', type: 'toggle' },
     ],
   },
 ];

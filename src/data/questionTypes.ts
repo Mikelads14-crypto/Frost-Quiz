@@ -344,7 +344,22 @@ export function roundScoreValue(val: number, config: QuizConfig): number {
   } else if (config.roundFinalScore === 'ceil') {
     rounded = Math.ceil(rounded);
   }
-  return Math.max(0, rounded);
+  return config.clampMinimumScoreZero !== false ? Math.max(0, rounded) : rounded;
+}
+
+export function isEmptyAnswer(answer: any): boolean {
+  if (answer === undefined || answer === null) return true;
+  if (typeof answer === 'boolean') return false;
+  if (typeof answer === 'number') return Number.isNaN(answer);
+  if (typeof answer === 'string') return answer.trim().length === 0;
+  if (Array.isArray(answer)) {
+    return answer.length === 0 || answer.every((item) => isEmptyAnswer(item));
+  }
+  if (typeof answer === 'object') {
+    const vals = Object.values(answer);
+    return vals.length === 0 || vals.every((v) => isEmptyAnswer(v));
+  }
+  return false;
 }
 
 function normalizeStr(s: string, caseSensitive?: boolean) {
@@ -392,14 +407,7 @@ export function gradeQuestionAuto(
     };
   }
 
-  const isEmpty =
-    answer === undefined ||
-    answer === null ||
-    answer === '' ||
-    (Array.isArray(answer) && answer.length === 0) ||
-    (typeof answer === 'object' && !Array.isArray(answer) && Object.keys(answer).length === 0);
-
-  if (isEmpty) {
+  if (isEmptyAnswer(answer)) {
     return {
       earnedPoints: 0,
       maxPoints,
@@ -412,7 +420,8 @@ export function gradeQuestionAuto(
 
   const applyNegativeIfWrong = (earned: number) => {
     if (earned <= 0 && config.negativeMarkingEnabled && config.negativeMarkingValue > 0) {
-      return Math.max(0, -config.negativeMarkingValue);
+      const f = Math.pow(10, precision);
+      return -(Math.round(Math.abs(config.negativeMarkingValue) * f) / f);
     }
     return roundPts(earned);
   };
@@ -462,7 +471,7 @@ export function gradeQuestionAuto(
         }
         const earned = roundPts(pts);
         return {
-          earnedPoints: earned,
+          earnedPoints: earned <= 0 ? applyNegativeIfWrong(0) : earned,
           maxPoints,
           isCorrect: earned >= maxPoints,
           isPartial: earned > 0 && earned < maxPoints,
@@ -473,7 +482,7 @@ export function gradeQuestionAuto(
         const ratio = Math.max(0, (hits - wrongPicks) / correctIds.size);
         const earned = roundPts(maxPoints * ratio);
         return {
-          earnedPoints: earned,
+          earnedPoints: earned <= 0 ? applyNegativeIfWrong(0) : earned,
           maxPoints,
           isCorrect: earned >= maxPoints,
           isPartial: earned > 0 && earned < maxPoints,
@@ -529,7 +538,7 @@ export function gradeQuestionAuto(
         const earned = roundPts((hits / total) * maxPoints);
         return { earnedPoints: earned, maxPoints, isCorrect: false, isPartial: true, gradedBy: 'auto' };
       }
-      return { earnedPoints: 0, maxPoints, isCorrect: false, isPartial: false, gradedBy: 'auto' };
+      return { earnedPoints: applyNegativeIfWrong(0), maxPoints, isCorrect: false, isPartial: false, gradedBy: 'auto' };
     }
 
     case 'matching': {
@@ -548,7 +557,7 @@ export function gradeQuestionAuto(
         const earned = roundPts((hits / total) * maxPoints);
         return { earnedPoints: earned, maxPoints, isCorrect: false, isPartial: true, gradedBy: 'auto' };
       }
-      return { earnedPoints: 0, maxPoints, isCorrect: false, isPartial: false, gradedBy: 'auto' };
+      return { earnedPoints: applyNegativeIfWrong(0), maxPoints, isCorrect: false, isPartial: false, gradedBy: 'auto' };
     }
 
     case 'ordering':
@@ -568,7 +577,7 @@ export function gradeQuestionAuto(
         const earned = roundPts((hits / total) * maxPoints);
         return { earnedPoints: earned, maxPoints, isCorrect: false, isPartial: true, gradedBy: 'auto' };
       }
-      return { earnedPoints: 0, maxPoints, isCorrect: false, isPartial: false, gradedBy: 'auto' };
+      return { earnedPoints: applyNegativeIfWrong(0), maxPoints, isCorrect: false, isPartial: false, gradedBy: 'auto' };
     }
 
     case 'categorization': {
@@ -585,7 +594,7 @@ export function gradeQuestionAuto(
         const earned = roundPts((hits / total) * maxPoints);
         return { earnedPoints: earned, maxPoints, isCorrect: false, isPartial: true, gradedBy: 'auto' };
       }
-      return { earnedPoints: 0, maxPoints, isCorrect: false, isPartial: false, gradedBy: 'auto' };
+      return { earnedPoints: applyNegativeIfWrong(0), maxPoints, isCorrect: false, isPartial: false, gradedBy: 'auto' };
     }
 
     case 'matrix_single':
@@ -607,7 +616,7 @@ export function gradeQuestionAuto(
         const earned = roundPts((hits / total) * maxPoints);
         return { earnedPoints: earned, maxPoints, isCorrect: false, isPartial: true, gradedBy: 'auto' };
       }
-      return { earnedPoints: 0, maxPoints, isCorrect: false, isPartial: false, gradedBy: 'auto' };
+      return { earnedPoints: applyNegativeIfWrong(0), maxPoints, isCorrect: false, isPartial: false, gradedBy: 'auto' };
     }
 
     case 'numeric_input':
@@ -618,7 +627,7 @@ export function gradeQuestionAuto(
       const tol = Number(q.numericTolerance ?? 0.01);
       const isCorrect = !Number.isNaN(num) && Math.abs(num - expected) <= tol;
       return {
-        earnedPoints: isCorrect ? roundPts(maxPoints) : 0,
+        earnedPoints: isCorrect ? roundPts(maxPoints) : applyNegativeIfWrong(0),
         maxPoints,
         isCorrect,
         isPartial: false,
@@ -640,7 +649,7 @@ export function gradeQuestionAuto(
       if (config.partialGradingMode !== 'none' && (valOk || unitOk)) {
         return { earnedPoints: roundPts(maxPoints * 0.5), maxPoints, isCorrect: false, isPartial: true, gradedBy: 'auto' };
       }
-      return { earnedPoints: 0, maxPoints, isCorrect: false, isPartial: false, gradedBy: 'auto' };
+      return { earnedPoints: applyNegativeIfWrong(0), maxPoints, isCorrect: false, isPartial: false, gradedBy: 'auto' };
     }
 
     case 'fraction_ratio': {
@@ -650,7 +659,7 @@ export function gradeQuestionAuto(
       const expD = Number(q.fractionDenominator ?? 1);
       const isCorrect = !Number.isNaN(n) && !Number.isNaN(d) && d !== 0 && Math.abs(n / d - expN / expD) < 0.0001;
       return {
-        earnedPoints: isCorrect ? roundPts(maxPoints) : 0,
+        earnedPoints: isCorrect ? roundPts(maxPoints) : applyNegativeIfWrong(0),
         maxPoints,
         isCorrect,
         isPartial: false,
@@ -660,14 +669,26 @@ export function gradeQuestionAuto(
 
     case 'date_time': {
       const isCorrect = String(answer).slice(0, 10) === String(q.expectedDate || '').slice(0, 10);
-      return { earnedPoints: isCorrect ? roundPts(maxPoints) : 0, maxPoints, isCorrect, isPartial: false, gradedBy: 'auto' };
+      return {
+        earnedPoints: isCorrect ? roundPts(maxPoints) : applyNegativeIfWrong(0),
+        maxPoints,
+        isCorrect,
+        isPartial: false,
+        gradedBy: 'auto',
+      };
     }
 
     case 'hotspot_image': {
       const pt = answer as { x: number; y: number };
       const regions = q.hotspots || [];
       const hit = regions.some((r) => Math.hypot((pt?.x ?? -100) - r.x, (pt?.y ?? -100) - r.y) <= r.radius);
-      return { earnedPoints: hit ? roundPts(maxPoints) : 0, maxPoints, isCorrect: hit, isPartial: false, gradedBy: 'auto' };
+      return {
+        earnedPoints: hit ? roundPts(maxPoints) : applyNegativeIfWrong(0),
+        maxPoints,
+        isCorrect: hit,
+        isPartial: false,
+        gradedBy: 'auto',
+      };
     }
 
     case 'image_labeling': {
@@ -684,18 +705,30 @@ export function gradeQuestionAuto(
       if (config.partialGradingMode !== 'none' && hits > 0) {
         return { earnedPoints: roundPts((hits / total) * maxPoints), maxPoints, isCorrect: false, isPartial: true, gradedBy: 'auto' };
       }
-      return { earnedPoints: 0, maxPoints, isCorrect: false, isPartial: false, gradedBy: 'auto' };
+      return { earnedPoints: applyNegativeIfWrong(0), maxPoints, isCorrect: false, isPartial: false, gradedBy: 'auto' };
     }
 
     case 'color_picker': {
       const dist = hexDistance(String(answer), q.targetColorHex || '#0284c7');
       const isCorrect = dist < 45;
-      return { earnedPoints: isCorrect ? roundPts(maxPoints) : 0, maxPoints, isCorrect, isPartial: false, gradedBy: 'auto' };
+      return {
+        earnedPoints: isCorrect ? roundPts(maxPoints) : applyNegativeIfWrong(0),
+        maxPoints,
+        isCorrect,
+        isPartial: false,
+        gradedBy: 'auto',
+      };
     }
 
     case 'star_rating': {
       const isCorrect = Number(answer) === Number(q.expectedStars ?? 5);
-      return { earnedPoints: isCorrect ? roundPts(maxPoints) : 0, maxPoints, isCorrect, isPartial: false, gradedBy: 'auto' };
+      return {
+        earnedPoints: isCorrect ? roundPts(maxPoints) : applyNegativeIfWrong(0),
+        maxPoints,
+        isCorrect,
+        isPartial: false,
+        gradedBy: 'auto',
+      };
     }
 
     case 'code_editor':
@@ -715,7 +748,7 @@ export function gradeQuestionAuto(
       if (config.partialGradingMode !== 'none' && hits > 0) {
         return { earnedPoints: roundPts((hits / keywords.length) * maxPoints), maxPoints, isCorrect: false, isPartial: true, gradedBy: 'auto' };
       }
-      return { earnedPoints: 0, maxPoints, isCorrect: false, isPartial: false, gradedBy: 'auto' };
+      return { earnedPoints: applyNegativeIfWrong(0), maxPoints, isCorrect: false, isPartial: false, gradedBy: 'auto' };
     }
 
     case 'case_study_multi': {
@@ -724,7 +757,8 @@ export function gradeQuestionAuto(
       let earned = 0;
       let allRight = true;
       subs.forEach((sub) => {
-        const ok = normalizeStr(given[sub.id] || '').includes(normalizeStr(sub.expectedAnswer));
+        const expectedSub = normalizeStr(sub.expectedAnswer);
+        const ok = Boolean(expectedSub) && normalizeStr(given[sub.id] || '').includes(expectedSub);
         if (ok) {
           earned += Number(sub.points) || maxPoints / Math.max(subs.length, 1);
         } else {
@@ -733,7 +767,7 @@ export function gradeQuestionAuto(
       });
       const finalPts = roundPts(earned);
       return {
-        earnedPoints: finalPts,
+        earnedPoints: finalPts <= 0 && subs.length > 0 ? applyNegativeIfWrong(0) : finalPts,
         maxPoints,
         isCorrect: allRight && subs.length > 0,
         isPartial: !allRight && finalPts > 0,

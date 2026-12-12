@@ -15,6 +15,7 @@ import { TOTAL_CONFIG_COUNT } from '../data/quizConfigs';
 import { RichTextEditor } from './RichTextEditor';
 import { QuizConfigPanel } from './QuizConfigPanel';
 import { compressImageFile, generateSafeId, slugifyTitle, stripHtmlToText } from '../utils/sanitize';
+import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import {
   Plus,
   Save,
@@ -31,6 +32,7 @@ import {
   ChevronDown,
   Upload,
   X,
+  WifiOff,
 } from 'lucide-react';
 
 interface QuizBuilderViewProps {
@@ -50,6 +52,7 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
   onJumpToFrostAI,
   saving,
 }) => {
+  const isOnline = useOnlineStatus();
   const [activeTab, setActiveTab] = useState<'questions' | 'configs' | 'share'>('questions');
   const [selectedQuestionId, setSelectedQuestionId] = useState<string>(quiz.questions[0]?.id || '');
   const [showTypePicker, setShowTypePicker] = useState(false);
@@ -166,7 +169,7 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
   return (
     <div className="space-y-6">
       {/* Top Quiz Header & Mode Switcher */}
-      <div className="fq-frost rounded-2xl p-5 space-y-5">
+      <div className="fq-frost rounded-2xl p-4 sm:p-5 space-y-5">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="flex-1 min-w-0 space-y-1.5">
             <input
@@ -174,7 +177,7 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
               value={quiz.title}
               onChange={(e) => updateQuizField('title', e.target.value)}
               placeholder="Untitled Assessment"
-              className="w-full text-xl font-semibold tracking-tight text-slate-900 dark:text-white bg-transparent border-b border-transparent hover:border-slate-300/70 dark:hover:border-slate-700 focus:border-sky-500 focus:outline-none pb-1"
+              className="w-full text-lg sm:text-xl font-semibold tracking-tight text-slate-900 dark:text-white bg-transparent border-b border-transparent hover:border-slate-300/70 dark:hover:border-slate-700 focus:border-sky-500 focus:outline-none pb-1"
             />
             <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
               <span className="font-mono tabular-nums">{quiz.questions.length} questions</span>
@@ -203,10 +206,19 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
               </button>
               <span aria-hidden="true">&middot;</span>
               <span>Status: {quiz.status === 'published' ? 'Published' : 'Draft'}</span>
+              {!isOnline && (
+                <>
+                  <span aria-hidden="true">&middot;</span>
+                  <span className="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400 font-medium">
+                    <WifiOff className="w-3 h-3" />
+                    Offline · Saves Locally
+                  </span>
+                </>
+              )}
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <select
               aria-label="Quiz status"
               value={quiz.status}
@@ -228,7 +240,7 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
             <button
               type="button"
               onClick={onJumpToFrostAI}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-sky-700 dark:text-sky-300 bg-sky-500/10 hover:bg-sky-500/15 border border-sky-500/20 rounded-xl transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-2 text-xs font-medium text-sky-700 dark:text-sky-300 bg-sky-500/10 hover:bg-sky-500/15 border border-sky-500/20 rounded-xl transition-colors whitespace-nowrap shrink-0"
             >
               <Sparkles className="w-3.5 h-3.5" />
               Frost AI Generate
@@ -237,7 +249,7 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
             <button
               type="button"
               onClick={() => onOpenExamPreview(quiz)}
-              className="fq-frost-soft inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-white/80 dark:hover:bg-slate-800/70 rounded-xl transition-colors whitespace-nowrap shrink-0"
+              className="fq-frost-soft inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-white/80 dark:hover:bg-slate-800/70 rounded-xl transition-colors whitespace-nowrap shrink-0"
             >
               <ExternalLink className="w-3.5 h-3.5" />
               Test Quiz Link
@@ -250,14 +262,14 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
               className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-sky-600 hover:bg-sky-700 rounded-xl transition-colors disabled:opacity-50 whitespace-nowrap shrink-0 shadow-sm shadow-sky-600/20"
             >
               <Save className="w-3.5 h-3.5" />
-              {saving ? 'Saving...' : 'Save Quiz'}
+              {saving ? 'Saving...' : isOnline ? 'Save Quiz' : 'Save Offline'}
             </button>
           </div>
         </div>
 
         {/* Sub-Navigation Tabs */}
-        <div className="flex flex-wrap items-center justify-between gap-4 pt-3 border-t border-slate-200/60 dark:border-slate-800/70">
-          <div className="fq-frost-soft inline-flex items-center gap-1 p-1 rounded-xl">
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-200/60 dark:border-slate-800/70">
+          <div className="fq-frost-soft inline-flex flex-wrap items-center gap-1 p-1 rounded-xl">
             <button
               type="button"
               onClick={() => setActiveTab('questions')}
@@ -363,7 +375,7 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
               </button>
             </div>
 
-            <div className="divide-y divide-slate-200/50 dark:divide-slate-800/60 max-h-[680px] overflow-y-auto">
+            <div className="divide-y divide-slate-200/50 dark:divide-slate-800/60 max-h-56 lg:max-h-[680px] overflow-y-auto">
               {quiz.questions.length === 0 ? (
                 <div className="p-6 text-center space-y-3">
                   <p className="text-sm text-slate-500 dark:text-slate-400">No questions added yet.</p>
@@ -454,7 +466,7 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
                 </button>
               </div>
             ) : (
-              <div className="fq-frost rounded-2xl p-6 space-y-6">
+              <div className="fq-frost rounded-2xl p-4 sm:p-6 space-y-6">
                 {/* Question Metadata Bar */}
                 <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-200/60 dark:border-slate-800/70">
                   <div className="flex flex-wrap items-center gap-3">
@@ -471,6 +483,9 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
                           id: selectedQuestion.id,
                           promptHtml: selectedQuestion.promptHtml,
                           correctionHtml: selectedQuestion.correctionHtml,
+                          required: selectedQuestion.required,
+                          difficulty: selectedQuestion.difficulty,
+                          section: selectedQuestion.section,
                         });
                       }}
                       className="px-3 py-1.5 text-xs font-medium bg-white/75 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-700/70 rounded-xl"
@@ -1416,7 +1431,7 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
         </div>
       )}
 
-      {/* TAB 2: 120 CONFIGURATIONS */}
+      {/* TAB 2: 130 CONFIGURATIONS */}
       {activeTab === 'configs' && (
         <QuizConfigPanel
           config={quiz.config}
@@ -1526,9 +1541,9 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
 
       {/* 40 QUESTION TYPES PICKER MODAL */}
       {showTypePicker && (
-        <div className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="fq-frost rounded-2xl w-full max-w-4xl max-h-[85vh] flex flex-col overflow-hidden">
-            <div className="px-6 py-4 border-b border-slate-200/60 dark:border-slate-800/70 flex items-center justify-between gap-4">
+        <div className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-sm flex items-center justify-center p-2.5 sm:p-4">
+          <div className="fq-frost rounded-2xl w-full max-w-4xl max-h-[88vh] flex flex-col overflow-hidden">
+            <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-slate-200/60 dark:border-slate-800/70 flex items-center justify-between gap-4">
               <div>
                 <h3 className="text-base font-semibold text-slate-900 dark:text-white">
                   Choose Question Type (40 Working Types)
@@ -1546,7 +1561,7 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
               </button>
             </div>
 
-            <div className="px-6 py-3 border-b border-slate-200/50 dark:border-slate-800/60 flex flex-wrap items-center justify-between gap-3">
+            <div className="px-4 sm:px-6 py-3 border-b border-slate-200/50 dark:border-slate-800/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-1">
                 <button
                   type="button"
@@ -1574,19 +1589,19 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
                   </button>
                 ))}
               </div>
-              <div className="relative">
+              <div className="relative w-full sm:w-auto">
                 <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
                   value={typeSearch}
                   onChange={(e) => setTypeSearch(e.target.value)}
                   placeholder="Filter 40 types..."
-                  className="pl-8 pr-3 py-1.5 text-xs bg-white/75 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-700/70 rounded-xl w-48 focus:outline-none focus:ring-2 focus:ring-sky-500/30"
+                  className="pl-8 pr-3 py-1.5 text-xs bg-white/75 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-700/70 rounded-xl w-full sm:w-48 focus:outline-none focus:ring-2 focus:ring-sky-500/30"
                 />
               </div>
             </div>
 
-            <div className="p-6 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            <div className="p-4 sm:p-6 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
               {filteredTypes.map((def, idx) => (
                 <button
                   key={def.id}

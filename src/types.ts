@@ -147,7 +147,7 @@ export type ScoreTemplateId =
   | 'compact_transcript';
 
 export interface QuizConfig {
-  // 1. Timing & Expiry (12)
+  // 1. Timing & Expiry (13)
   enableTimer: boolean;
   totalTimeMinutes: number;
   perQuestionTimerEnabled: boolean;
@@ -160,8 +160,9 @@ export interface QuizConfig {
   showCountdownWarningAtSec: number;
   allowPauseTimer: boolean;
   trackTimePerQuestion: boolean;
+  showElapsedTimeToCandidate: boolean;
 
-  // 2. Proctoring & Surveillance (12)
+  // 2. Proctoring & Surveillance (13)
   proctoringEnabled: boolean;
   requireWebcam: boolean;
   requireScreenShare: boolean;
@@ -174,8 +175,9 @@ export interface QuizConfig {
   detectMultipleMonitors: boolean;
   logVisitedSitesAndUrls: boolean;
   liveStreamIntervalSec: number;
+  detectIdleInactivitySec: number;
 
-  // 3. Proctor Limits & Enforcement (12)
+  // 3. Proctor Limits & Enforcement (13)
   maxProctorWarnings: number;
   maxTabSwitches: number;
   maxFullscreenExits: number;
@@ -188,8 +190,9 @@ export interface QuizConfig {
   deductPointsPerWarning: number;
   lockBrowserKeyboardShortcuts: boolean;
   allowCreatorLiveTerminate: boolean;
+  playChimeOnProctorWarning: boolean;
 
-  // 4. Theming & Visual Identity (12)
+  // 4. Theming & Visual Identity (13)
   themePreset: ThemePreset;
   primaryAccentColor: string;
   canvasBackgroundColor: string;
@@ -202,8 +205,9 @@ export interface QuizConfig {
   radioCheckboxHoverTint: string;
   headerBannerImage: string;
   showQuizProgressBar: boolean;
+  enableHighContrastMode: boolean;
 
-  // 5. Layout, Pagination & Input Styles (12)
+  // 5. Layout, Pagination & Input Styles (13)
   paginationMode: 'all_in_one' | 'one_per_page' | 'custom_per_page' | 'by_section';
   questionsPerPage: number;
   radioButtonLayout: 'vertical' | 'horizontal' | 'grid_2' | 'grid_3' | 'grid_4';
@@ -216,8 +220,9 @@ export interface QuizConfig {
   showQuestionNumbers: boolean;
   showPointsPerQuestionBadge: boolean;
   compactOptionSpacing: boolean;
+  requirePageAnsweredBeforeNext: boolean;
 
-  // 6. Question Pool & Randomization (12)
+  // 6. Question Pool & Randomization (13)
   useQuestionPool: boolean;
   questionPoolCount: number;
   randomizeQuestions: boolean;
@@ -230,8 +235,9 @@ export interface QuizConfig {
   adaptiveDifficultyHint: boolean;
   minQuestionsRequired: number;
   showPoolCountOnStart: boolean;
+  showDifficultyBadgeToCandidate: boolean;
 
-  // 7. Grading, Points & Decimals (12)
+  // 7. Grading, Points & Decimals (13)
   gradingMode: 'auto' | 'manual' | 'ai_assisted' | 'hybrid';
   defaultPointsPerQuestion: number;
   allowDecimalPoints: boolean;
@@ -244,8 +250,9 @@ export interface QuizConfig {
   aiGradingStrictness: 'lenient' | 'balanced' | 'strict';
   aiGradingModel: FrostModelId;
   requireCreatorApprovalToRelease: boolean;
+  clampMinimumScoreZero: boolean;
 
-  // 8. Corrections & Feedback Timing (12)
+  // 8. Corrections & Feedback Timing (13)
   correctionTiming: 'never' | 'during_exam' | 'at_end' | 'after_manual_grade';
   showCorrectAnswerKey: boolean;
   showDetailedExplanation: boolean;
@@ -258,8 +265,9 @@ export interface QuizConfig {
   showTimeSpentBreakdown: boolean;
   allowCandidateDownloadSummary: boolean;
   customCompletionMessage: string;
+  showPointTotalOnScore: boolean;
 
-  // 9. Templates: Start Screen & Score Display (12)
+  // 9. Templates: Start Screen & Score Display (13)
   startTemplate: StartTemplateId;
   scoreTemplate: ScoreTemplateId;
   startHeroTitle: string;
@@ -272,8 +280,9 @@ export interface QuizConfig {
   showGradeLetterOnScore: boolean;
   showPercentileRankOnScore: boolean;
   showCertificateSerial: boolean;
+  requireHonorCodePledge: boolean;
 
-  // 10. Access, Attempts & Link Sharing (12)
+  // 10. Access, Attempts & Link Sharing (13)
   maxResponsesPerUser: number;
   maxTotalResponses: number;
   linkFormatMode: 'short' | 'standard' | 'long_descriptive';
@@ -286,6 +295,7 @@ export interface QuizConfig {
   allowResumeOnRefresh: boolean;
   anonymizeCandidateInExport: boolean;
   collectBrowserEnvironmentMeta: boolean;
+  warnOnPageUnloadDuringExam: boolean;
 }
 
 export interface QuizDocument {
@@ -317,7 +327,8 @@ export interface ProctorWarningEvent {
     | 'face_missing'
     | 'screen_share_stopped'
     | 'site_visit'
-    | 'creator_warning';
+    | 'creator_warning'
+    | 'inactivity';
   message: string;
   timestamp: string;
   severity: 'low' | 'medium' | 'high';

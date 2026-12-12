@@ -7,8 +7,9 @@ import {
   updateProfile,
 } from 'firebase/auth';
 import { auth, googleProvider, FIREBASE_PROJECT_ID } from '../firebase';
-import { Snowflake, ArrowRight, Mail, Lock, User, CheckCircle2, AlertCircle, KeyRound, Sun, Moon } from 'lucide-react';
+import { ArrowRight, Mail, Lock, User, CheckCircle2, AlertCircle, KeyRound, Sun, Moon } from 'lucide-react';
 import { FrostLogo } from './FrostLogo';
+import { TOTAL_CONFIG_COUNT } from '../data/quizConfigs';
 
 type AuthMode = 'login' | 'signup' | 'recovery';
 
@@ -148,7 +149,7 @@ export const AuthView: React.FC<AuthViewProps> = ({ onSuccess, darkMode = false,
               Precision assessments, live proctoring, and Frost AI in one studio.
             </h1>
             <p className="text-slate-200/90 text-base leading-relaxed">
-              Author exams across 40 interactive question types, fine-tune 120 proctoring and grading controls, monitor examinees live, and analyze results the moment they submit.
+              Author exams across 40 interactive question types, fine-tune {TOTAL_CONFIG_COUNT} proctoring and grading controls, monitor examinees live, and analyze results the moment they submit.
             </p>
             <div className="grid grid-cols-3 gap-4 pt-5 border-t border-white/15">
               <div className="p-3.5 rounded-xl bg-white/10 backdrop-blur-md border border-white/15">
@@ -156,7 +157,7 @@ export const AuthView: React.FC<AuthViewProps> = ({ onSuccess, darkMode = false,
                 <div className="text-xs text-slate-200/85 mt-0.5">Question Types</div>
               </div>
               <div className="p-3.5 rounded-xl bg-white/10 backdrop-blur-md border border-white/15">
-                <div className="text-2xl font-semibold font-mono tabular-nums">120</div>
+                <div className="text-2xl font-semibold font-mono tabular-nums">{TOTAL_CONFIG_COUNT}</div>
                 <div className="text-xs text-slate-200/85 mt-0.5">Quiz Configs</div>
               </div>
               <div className="p-3.5 rounded-xl bg-white/10 backdrop-blur-md border border-white/15">
@@ -169,12 +170,12 @@ export const AuthView: React.FC<AuthViewProps> = ({ onSuccess, darkMode = false,
       </div>
 
       {/* Right Authentication Form Panel */}
-      <div className="lg:col-span-6 flex items-center justify-center p-6 sm:p-12 relative">
+      <div className="lg:col-span-6 flex items-center justify-center pt-16 pb-8 px-4 sm:p-12 relative">
         {onToggleDarkMode && (
           <button
             type="button"
             onClick={onToggleDarkMode}
-            className="absolute top-6 right-6 inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 fq-frost rounded-xl hover:opacity-90 transition-opacity whitespace-nowrap"
+            className="absolute top-4 right-4 sm:top-6 sm:right-6 inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 fq-frost rounded-xl hover:opacity-90 transition-opacity whitespace-nowrap"
           >
             {darkMode ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5 text-sky-600" />}
             {darkMode ? 'Light Frost' : 'Dark Frost'}

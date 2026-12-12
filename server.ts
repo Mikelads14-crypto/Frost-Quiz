@@ -32,21 +32,58 @@ function getAiClient() {
 }
 
 async function generateWithFallback(ai: GoogleGenAI, primaryModel: string, params: any) {
+  const isTransientError = (err: any) => {
+    const msg = String(err?.message || err || '');
+    return /503|429|UNAVAILABLE|high demand|RESOURCE_EXHAUSTED|ECONNRESET|ETIMEDOUT/i.test(msg);
+  };
+
   try {
     return await ai.models.generateContent({ ...params, model: primaryModel });
-  } catch (err: any) {
-    const msg = String(err?.message || '');
-    if (
-      (msg.includes('503') ||
-        msg.includes('high demand') ||
-        msg.includes('UNAVAILABLE') ||
-        msg.includes('429')) &&
-      primaryModel !== 'gemini-3.5-flash-lite'
-    ) {
-      console.warn(`Primary model ${primaryModel} busy, falling back to gemini-3.5-flash-lite:`, msg);
+  } catch (firstErr: any) {
+    if (!isTransientError(firstErr)) throw firstErr;
+
+    // Brief jittered retry once on transient 503/network glitches
+    if (!/429|RESOURCE_EXHAUSTED/i.test(String(firstErr?.message || ''))) {
+      await new Promise((r) => setTimeout(r, 450));
+      try {
+        return await ai.models.generateContent({ ...params, model: primaryModel });
+      } catch (retryErr: any) {
+        if (primaryModel !== 'gemini-3.5-flash-lite' && isTransientError(retryErr)) {
+          console.warn(`Primary model ${primaryModel} busy after retry, falling back to gemini-3.5-flash-lite.`);
+          return await ai.models.generateContent({ ...params, model: 'gemini-3.5-flash-lite' });
+        }
+        throw retryErr;
+      }
+    }
+
+    if (primaryModel !== 'gemini-3.5-flash-lite') {
+      console.warn(`Primary model ${primaryModel} rate-limited, falling back to gemini-3.5-flash-lite.`);
       return await ai.models.generateContent({ ...params, model: 'gemini-3.5-flash-lite' });
     }
-    throw err;
+    throw firstErr;
+  }
+}
+
+function parseJsonSafe(rawText: string): any {
+  const trimmed = (rawText || '').trim();
+  if (!trimmed) return {};
+  const stripped = trimmed
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  try {
+    return JSON.parse(stripped);
+  } catch {
+    const start = stripped.indexOf('{');
+    const end = stripped.lastIndexOf('}');
+    if (start !== -1 && end > start) {
+      try {
+        return JSON.parse(stripped.slice(start, end + 1));
+      } catch {
+        return {};
+      }
+    }
+    return {};
   }
 }
 
@@ -251,7 +288,13 @@ async function startServer() {
 
   // Health check
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, service: 'FrostQuiz', time: new Date().toISOString() });
+    res.json({
+      ok: true,
+      service: 'FrostQuiz',
+      runtime: 'node-express',
+      aiConfigured: Boolean(process.env.GEMINI_API_KEY),
+      time: new Date().toISOString(),
+    });
   });
 
   // -------------------------------------------------------------------------
@@ -479,7 +522,7 @@ Requirements:
 - Use layered shapes, clean geometric gradients (<defs><linearGradient>...), crisp typography labels if appropriate, balanced composition, and high aesthetic polish.
 - Never use <script> tags or external URLs.`;
 
-        const svgResp = await generateWithFallback(ai, modelSpec.geminiModel, {
+        let svgResp = await generateWithFallback(ai, modelSpec.geminiModel, {
           contents: svgPrompt,
           config: {
             systemInstruction:
@@ -487,7 +530,21 @@ Requirements:
           },
         });
 
-        const cleanedSvg = sanitizeSvg(svgResp.text || '');
+        let cleanedSvg = sanitizeSvg(svgResp.text || '');
+        if (!cleanedSvg && modelSpec.geminiModel !== 'gemini-3.5-flash-lite') {
+          try {
+            svgResp = await ai.models.generateContent({
+              model: 'gemini-3.5-flash-lite',
+              contents: svgPrompt,
+              config: {
+                systemInstruction:
+                  'Output ONLY valid <svg viewBox="0 0 800 500" xmlns="http://www.w3.org/2000/svg">...</svg> markup.',
+              },
+            });
+            cleanedSvg = sanitizeSvg(svgResp.text || '');
+          } catch {}
+        }
+
         if (cleanedSvg) {
           const newCount = incrementDailyImageUsage(effectiveUserId, modelId);
           const svgBase64 = Buffer.from(cleanedSvg, 'utf-8').toString('base64');
@@ -649,7 +706,7 @@ Rules for each question object:
         },
       });
 
-      const parsed = JSON.parse((response.text || '{}').trim());
+      const parsed = parseJsonSafe(response.text || '{}');
       res.json({
         title: parsed.title || 'Frost AI Generated Assessment',
         description: parsed.description || 'Generated automatically by Frost AI.',
@@ -687,8 +744,7 @@ Reference Answer / Rubric / Correction: ${expectedCorrection || 'Evaluate accura
 Candidate Answer: ${typeof candidateAnswer === 'string' ? candidateAnswer : JSON.stringify(candidateAnswer)}
 Return JSON with: earnedPoints (number between 0 and ${maxPoints}), feedback (concise 1-2 sentence grading rationale).`;
 
-      const response = await ai.models.generateContent({
-        model: modelSpec.geminiModel,
+      const response = await generateWithFallback(ai, modelSpec.geminiModel, {
         contents: prompt,
         config: {
           responseMimeType: 'application/json',
@@ -702,7 +758,7 @@ Return JSON with: earnedPoints (number between 0 and ${maxPoints}), feedback (co
         },
       });
 
-      const parsed = JSON.parse((response.text || '{}').trim());
+      const parsed = parseJsonSafe(response.text || '{}');
       const factor = Math.pow(10, Number(decimalPrecision) || 2);
       const rawPoints = Math.min(Math.max(Number(parsed.earnedPoints) || 0, 0), Number(maxPoints) || 1);
       const earnedPoints = Math.round(rawPoints * factor) / factor;
@@ -723,8 +779,7 @@ Return JSON with: earnedPoints (number between 0 and ${maxPoints}), feedback (co
     try {
       const { quizTitle, candidateName, score, maxScore, percentage, missedTopics = [] } = req.body || {};
       const ai = getAiClient();
-      const response = await ai.models.generateContent({
-        model: 'gemini-3.5-flash-lite',
+      const response = await generateWithFallback(ai, 'gemini-3.5-flash-lite', {
         contents: `Write a concise, constructive 3-sentence exam feedback summary for ${candidateName} who scored ${score}/${maxScore} (${percentage}%) on "${quizTitle}". Missed areas: ${missedTopics.slice(0, 5).join('; ') || 'None'}.`,
       });
       res.json({ feedback: response.text || '' });

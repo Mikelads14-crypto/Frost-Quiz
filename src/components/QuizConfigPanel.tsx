@@ -67,21 +67,21 @@ export const QuizConfigPanel: React.FC<QuizConfigPanelProps> = ({ config, onChan
             active settings across 10 categories · All settings apply live to the exam runner and analytics
           </p>
         </div>
-        <div className="flex items-center gap-2.5">
-          <div className="relative">
+        <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 w-full sm:w-auto">
+          <div className="relative flex-1 sm:flex-none">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search all 120 settings..."
-              className="pl-9 pr-3.5 py-2 text-sm bg-white/75 dark:bg-slate-950/60 backdrop-blur-md border border-slate-200/80 dark:border-slate-700/70 rounded-xl w-64 focus:outline-none focus:ring-2 focus:ring-sky-500/30"
+              placeholder={`Search all ${TOTAL_CONFIG_COUNT} settings...`}
+              className="pl-9 pr-3.5 py-2 text-sm bg-white/75 dark:bg-slate-950/60 backdrop-blur-md border border-slate-200/80 dark:border-slate-700/70 rounded-xl w-full sm:w-64 focus:outline-none focus:ring-2 focus:ring-sky-500/30"
             />
           </div>
           <button
             type="button"
             onClick={() => onChange({ ...DEFAULT_QUIZ_CONFIG })}
-            className="fq-frost-soft inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-600 dark:text-slate-300 rounded-xl hover:bg-white/80 dark:hover:bg-slate-800/70 transition-colors whitespace-nowrap shrink-0"
+            className="fq-frost-soft inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-600 dark:text-slate-300 rounded-xl hover:bg-white/80 dark:hover:bg-slate-800/70 transition-colors whitespace-nowrap shrink-0 self-start sm:self-auto"
           >
             <RotateCcw className="w-3.5 h-3.5" />
             Reset Defaults
@@ -92,33 +92,35 @@ export const QuizConfigPanel: React.FC<QuizConfigPanelProps> = ({ config, onChan
       {/* Category Sidebar + Settings Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {!search.trim() && (
-          <div className="lg:col-span-3 space-y-1">
-            {QUIZ_CONFIG_SECTIONS.map((sec, idx) => {
-              const active = sec.id === activeSectionId;
-              return (
-                <button
-                  key={sec.id}
-                  type="button"
-                  onClick={() => setActiveSectionId(sec.id)}
-                  className={`w-full text-left px-3.5 py-2.5 rounded-xl text-sm transition-colors flex items-center justify-between gap-2 ${
-                    active
-                      ? 'bg-sky-600 text-white font-medium shadow-sm shadow-sky-600/20'
-                      : 'text-slate-600 dark:text-slate-300 hover:bg-white/60 dark:hover:bg-slate-800/55'
-                  }`}
-                >
-                  <span className="truncate">
-                    {String(idx + 1).padStart(2, '0')}. {sec.title}
-                  </span>
-                  <span
-                    className={`text-xs font-mono tabular-nums shrink-0 ${
-                      active ? 'text-sky-100' : 'text-slate-400'
+          <div className="lg:col-span-3 space-y-3">
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-1 gap-1.5 lg:gap-1">
+              {QUIZ_CONFIG_SECTIONS.map((sec, idx) => {
+                const active = sec.id === activeSectionId;
+                return (
+                  <button
+                    key={sec.id}
+                    type="button"
+                    onClick={() => setActiveSectionId(sec.id)}
+                    className={`w-full text-left px-3 py-2.5 rounded-xl text-xs sm:text-sm transition-colors flex items-center justify-between gap-2 ${
+                      active
+                        ? 'bg-sky-600 text-white font-medium shadow-sm shadow-sky-600/20'
+                        : 'fq-frost-soft lg:bg-transparent lg:border-0 lg:shadow-none text-slate-600 dark:text-slate-300 hover:bg-white/60 dark:hover:bg-slate-800/55'
                     }`}
                   >
-                    {sec.fields.length}
-                  </span>
-                </button>
-              );
-            })}
+                    <span className="truncate">
+                      {String(idx + 1).padStart(2, '0')}. {sec.title}
+                    </span>
+                    <span
+                      className={`text-xs font-mono tabular-nums shrink-0 ${
+                        active ? 'text-sky-100' : 'text-slate-400'
+                      }`}
+                    >
+                      {sec.fields.length}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
 
             {/* Live Preview of Radio & Checkbox Custom Color */}
             <div className="mt-6 p-4 rounded-2xl fq-frost-soft space-y-3">
@@ -153,7 +155,7 @@ export const QuizConfigPanel: React.FC<QuizConfigPanelProps> = ({ config, onChan
                 key={section.id}
                 className="fq-frost rounded-2xl overflow-hidden"
               >
-                <div className="px-6 py-4 border-b border-slate-200/60 dark:border-slate-800/70 bg-white/40 dark:bg-slate-950/35">
+                <div className="px-4 sm:px-6 py-4 border-b border-slate-200/60 dark:border-slate-800/70 bg-white/40 dark:bg-slate-950/35">
                   <h4 className="text-base font-semibold text-slate-900 dark:text-white">
                     {section.title}
                   </h4>
@@ -168,7 +170,7 @@ export const QuizConfigPanel: React.FC<QuizConfigPanelProps> = ({ config, onChan
                     return (
                       <div
                         key={field.key}
-                        className="px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                        className="px-4 sm:px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4"
                       >
                         <div className="space-y-0.5 max-w-xl">
                           <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
@@ -179,7 +181,7 @@ export const QuizConfigPanel: React.FC<QuizConfigPanelProps> = ({ config, onChan
                           </div>
                         </div>
 
-                        <div className="shrink-0">
+                        <div className="w-full sm:w-auto shrink-0">
                           {field.type === 'toggle' && (
                             <button
                               type="button"
@@ -225,7 +227,7 @@ export const QuizConfigPanel: React.FC<QuizConfigPanelProps> = ({ config, onChan
                                 const isNumeric = field.key === 'decimalPrecision';
                                 updateField(field.key, (isNumeric ? Number(raw) : raw) as any);
                               }}
-                              className="w-60 px-3 py-1.5 text-sm bg-white/75 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-700/70 rounded-xl focus:outline-none focus:ring-2 focus:ring-sky-500/30"
+                              className="w-full sm:w-60 px-3 py-1.5 text-sm bg-white/75 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-700/70 rounded-xl focus:outline-none focus:ring-2 focus:ring-sky-500/30"
                             >
                               {field.options?.map((opt) => (
                                 <option key={String(opt.value)} value={String(opt.value)}>
@@ -258,7 +260,7 @@ export const QuizConfigPanel: React.FC<QuizConfigPanelProps> = ({ config, onChan
                               value={String(val || '')}
                               placeholder={field.placeholder}
                               onChange={(e) => updateField(field.key, e.target.value as any)}
-                              className="w-64 px-3 py-1.5 text-sm bg-white/75 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-700/70 rounded-xl focus:outline-none focus:ring-2 focus:ring-sky-500/30"
+                              className="w-full sm:w-64 px-3 py-1.5 text-sm bg-white/75 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-700/70 rounded-xl focus:outline-none focus:ring-2 focus:ring-sky-500/30"
                             />
                           )}
 
@@ -268,7 +270,7 @@ export const QuizConfigPanel: React.FC<QuizConfigPanelProps> = ({ config, onChan
                               value={String(val || '')}
                               placeholder={field.placeholder}
                               onChange={(e) => updateField(field.key, e.target.value as any)}
-                              className="w-72 px-3 py-1.5 text-sm bg-white/75 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-700/70 rounded-xl focus:outline-none focus:ring-2 focus:ring-sky-500/30"
+                              className="w-full sm:w-72 px-3 py-1.5 text-sm bg-white/75 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-700/70 rounded-xl focus:outline-none focus:ring-2 focus:ring-sky-500/30"
                             />
                           )}
 
@@ -277,7 +279,7 @@ export const QuizConfigPanel: React.FC<QuizConfigPanelProps> = ({ config, onChan
                               type="datetime-local"
                               value={String(val || '')}
                               onChange={(e) => updateField(field.key, e.target.value as any)}
-                              className="w-56 px-3 py-1.5 text-sm font-mono bg-white/75 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-700/70 rounded-xl focus:outline-none focus:ring-2 focus:ring-sky-500/30"
+                              className="w-full sm:w-56 px-3 py-1.5 text-sm font-mono bg-white/75 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-700/70 rounded-xl focus:outline-none focus:ring-2 focus:ring-sky-500/30"
                             />
                           )}
                         </div>

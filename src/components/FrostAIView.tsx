@@ -9,6 +9,7 @@ import {
 } from '../types';
 import { QUESTION_TYPES, createDefaultQuestion } from '../data/questionTypes';
 import { compressImageFile, generateSafeId, stripHtmlToText } from '../utils/sanitize';
+import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import {
   Send,
   ImagePlus,
@@ -23,6 +24,7 @@ import {
   Snowflake,
   Wand2,
   Infinity as InfinityIcon,
+  WifiOff,
 } from 'lucide-react';
 
 interface FrostAIViewProps {
@@ -103,6 +105,7 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
   onImportQuestionsToQuiz,
   hasActiveQuiz,
 }) => {
+  const isOnline = useOnlineStatus();
   const [mode, setMode] = useState<'chat' | 'quiz_generator'>('chat');
   const [selectedModel, setSelectedModel] = useState<FrostModelId>('glace-1.0');
   const [usage, setUsage] = useState<
@@ -165,6 +168,7 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
 
     let cancelled = false;
     (async () => {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
       try {
         const authHeaders = await getAuthHeaders();
         const r = await fetch(`/api/frost/usage?userId=${encodeURIComponent(userId)}`, {
@@ -217,6 +221,10 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
   const handleSendChat = async (e: React.FormEvent) => {
     e.preventDefault();
     if ((!promptInput.trim() && chatImages.length === 0) || sending) return;
+    if (!isOnline) {
+      setChatError('Frost AI requires an active internet connection.');
+      return;
+    }
 
     setChatError(null);
     setSending(true);
@@ -331,6 +339,10 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
 
   const handleGenerateQuiz = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isOnline) {
+      setGenError('Frost AI quiz generation requires an active internet connection.');
+      return;
+    }
     if (!genPrompt.trim() && !genSourceText.trim() && genImages.length === 0) {
       setGenError('Provide a prompt, paste text notes, or upload at least one image.');
       return;
@@ -422,8 +434,18 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
 
   return (
     <div className="space-y-6">
+      {/* Offline Banner */}
+      {!isOnline && (
+        <div className="p-3.5 rounded-xl bg-amber-50/90 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/60 text-xs text-amber-800 dark:text-amber-300 flex items-center gap-2.5">
+          <WifiOff className="w-4 h-4 shrink-0" />
+          <span>
+            You are currently offline. Frost AI requires an internet connection — your quizzes can still be built offline in Quiz Builder.
+          </span>
+        </div>
+      )}
+
       {/* Header + Model Selector */}
-      <div className="fq-frost rounded-2xl p-5 space-y-5">
+      <div className="fq-frost rounded-2xl p-4 sm:p-5 space-y-5">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-xl bg-sky-600 text-white shadow-sm shadow-sky-600/25 flex items-center justify-center shrink-0">
@@ -445,11 +467,11 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
             </div>
           </div>
 
-          <div className="fq-frost-soft inline-flex items-center gap-1 p-1 rounded-xl">
+          <div className="fq-frost-soft inline-flex flex-wrap items-center gap-1 p-1 rounded-xl self-start lg:self-auto">
             <button
               type="button"
               onClick={() => setMode('chat')}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap ${
+              className={`inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap ${
                 mode === 'chat'
                   ? 'bg-white dark:bg-slate-800/90 text-slate-900 dark:text-white shadow-sm'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
@@ -461,7 +483,7 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
             <button
               type="button"
               onClick={() => setMode('quiz_generator')}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap ${
+              className={`inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap ${
                 mode === 'quiz_generator'
                   ? 'bg-white dark:bg-slate-800/90 text-slate-900 dark:text-white shadow-sm'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
@@ -533,14 +555,21 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
               </span>
               <button
                 type="button"
-                onClick={() => onCreateThread(selectedModel)}
+                onClick={async () => {
+                  setChatError(null);
+                  try {
+                    await onCreateThread(selectedModel);
+                  } catch (err: any) {
+                    setChatError(err?.message || 'Unable to start a new conversation.');
+                  }
+                }}
                 className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-white bg-sky-600 hover:bg-sky-700 rounded-lg whitespace-nowrap shrink-0"
               >
                 <Plus className="w-3.5 h-3.5" />
                 New Chat
               </button>
             </div>
-            <div className="divide-y divide-slate-200/50 dark:divide-slate-800/60 max-h-[540px] overflow-y-auto">
+            <div className="divide-y divide-slate-200/50 dark:divide-slate-800/60 max-h-48 lg:max-h-[540px] overflow-y-auto">
               {threads.length === 0 ? (
                 <div className="p-5 text-xs text-slate-500 dark:text-slate-400 text-center">
                   Start a conversation to save your Frost AI history.
@@ -568,9 +597,14 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
                       </div>
                       <button
                         type="button"
-                        onClick={(e) => {
+                        onClick={async (e) => {
                           e.stopPropagation();
-                          onDeleteThread(t.id);
+                          setChatError(null);
+                          try {
+                            await onDeleteThread(t.id);
+                          } catch (err: any) {
+                            setChatError(err?.message || 'Unable to delete conversation.');
+                          }
                         }}
                         className="p-1 text-slate-400 hover:text-red-600 shrink-0"
                         title="Delete chat"
@@ -585,8 +619,8 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
           </div>
 
           {/* Chat Workspace */}
-          <div className="lg:col-span-9 fq-frost rounded-2xl flex flex-col h-[620px] overflow-hidden">
-            <div className="flex-1 overflow-y-auto p-6 space-y-5">
+          <div className="lg:col-span-9 fq-frost rounded-2xl flex flex-col h-[500px] sm:h-[620px] overflow-hidden">
+            <div className="flex-1 overflow-y-auto p-3.5 sm:p-6 space-y-5">
               {!activeThread || activeThread.messages.length === 0 ? (
                 <div className="h-full flex flex-col items-center justify-center text-center max-w-md mx-auto space-y-4">
                   <div className="w-12 h-12 rounded-2xl bg-sky-500/15 text-sky-600 dark:text-sky-400 flex items-center justify-center">
@@ -658,7 +692,16 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
                           />
                           <a
                             href={m.generatedImage}
-                            download={`frost-ai-${m.id}.svg`}
+                            download={`frost-ai-${m.id}.${
+                              m.generatedImage.startsWith('data:image/png')
+                                ? 'png'
+                                : m.generatedImage.startsWith('data:image/jpeg') ||
+                                  m.generatedImage.startsWith('data:image/jpg')
+                                ? 'jpg'
+                                : m.generatedImage.startsWith('data:image/webp')
+                                ? 'webp'
+                                : 'svg'
+                            }`}
                             className="inline-flex items-center gap-1.5 text-xs font-medium text-sky-600 dark:text-sky-400 hover:underline"
                           >
                             <Download className="w-3.5 h-3.5" />
@@ -706,10 +749,10 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
                 </div>
               )}
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
                 <label
                   title="Attach image(s)"
-                  className="p-2.5 text-slate-600 dark:text-slate-300 hover:bg-white/80 dark:hover:bg-slate-800/70 rounded-xl cursor-pointer shrink-0 transition-colors"
+                  className="min-h-[42px] min-w-[42px] flex items-center justify-center p-2.5 text-slate-600 dark:text-slate-300 hover:bg-white/80 dark:hover:bg-slate-800/70 rounded-xl cursor-pointer shrink-0 transition-colors"
                 >
                   <ImagePlus className="w-4 h-4" />
                   <input
@@ -725,7 +768,7 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
                   <button
                     type="button"
                     onClick={() => setCreateImageToggle(!createImageToggle)}
-                    className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-xl border transition-colors whitespace-nowrap shrink-0 ${
+                    className={`min-h-[42px] inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-xl border transition-colors whitespace-nowrap shrink-0 ${
                       createImageToggle
                         ? 'bg-sky-600 text-white border-sky-600'
                         : 'bg-white/75 dark:bg-slate-900/65 text-slate-600 dark:text-slate-300 border-slate-200/80 dark:border-slate-700/70'
@@ -754,13 +797,13 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
                       ? `Describe an image or diagram for ${currentModelSpec.name} to create...`
                       : `Message Frost AI (${currentModelSpec.name})...`
                   }
-                  className="flex-1 px-3.5 py-2.5 text-sm bg-white/75 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-700/70 rounded-xl focus:outline-none focus:ring-2 focus:ring-sky-500/30"
+                  className="order-first sm:order-none w-full sm:w-auto sm:flex-1 px-3.5 py-2.5 text-sm bg-white/75 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-700/70 rounded-xl focus:outline-none focus:ring-2 focus:ring-sky-500/30"
                 />
 
                 <button
                   type="submit"
-                  disabled={sending}
-                  className="inline-flex items-center gap-1.5 px-4 py-2.5 text-sm font-medium text-white bg-sky-600 hover:bg-sky-700 rounded-xl disabled:opacity-50 whitespace-nowrap shrink-0 shadow-sm shadow-sky-600/20"
+                  disabled={sending || !isOnline}
+                  className="ml-auto sm:ml-0 min-h-[42px] inline-flex items-center gap-1.5 px-4 py-2.5 text-sm font-medium text-white bg-sky-600 hover:bg-sky-700 rounded-xl disabled:opacity-50 whitespace-nowrap shrink-0 shadow-sm shadow-sky-600/20"
                 >
                   <Send className="w-4 h-4" />
                   {sending ? 'Thinking...' : 'Send'}
@@ -776,7 +819,7 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           <form
             onSubmit={handleGenerateQuiz}
-            className="lg:col-span-6 fq-frost rounded-2xl p-6 space-y-5"
+            className="lg:col-span-6 fq-frost rounded-2xl p-4 sm:p-6 space-y-5"
           >
             <div>
               <h3 className="text-base font-semibold text-slate-900 dark:text-white">
@@ -853,7 +896,7 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
               )}
             </div>
 
-            <div className="grid grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div className="space-y-1">
                 <label className="text-xs font-medium text-slate-600 dark:text-slate-400">
                   Questions
@@ -930,7 +973,7 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
 
             <button
               type="submit"
-              disabled={generatingQuiz}
+              disabled={generatingQuiz || !isOnline}
               className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-sky-600 hover:bg-sky-700 rounded-xl disabled:opacity-50 shadow-sm shadow-sky-600/20"
             >
               <Sparkles className="w-4 h-4" />
@@ -939,7 +982,7 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
           </form>
 
           {/* Preview Generated Questions */}
-          <div className="lg:col-span-6 fq-frost rounded-2xl p-6 space-y-4">
+          <div className="lg:col-span-6 fq-frost rounded-2xl p-4 sm:p-6 space-y-4">
             {!generatedDraft ? (
               <div className="py-16 text-center space-y-2 text-slate-500 dark:text-slate-400">
                 <FileQuestion className="w-8 h-8 mx-auto text-slate-300 dark:text-slate-600" />

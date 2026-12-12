@@ -1,4 +1,6 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
+import { auth, db } from '../firebase';
 import { FrostChatThread, FrostModelId, UserProfileRecord } from '../types';
 import {
   ShieldCheck,
@@ -10,6 +12,10 @@ import {
   Clock,
   Infinity as InfinityIcon,
   User as UserIcon,
+  Cloud,
+  RefreshCw,
+  CheckCircle2,
+  AlertCircle,
 } from 'lucide-react';
 
 interface AdminConsoleViewProps {
@@ -44,10 +50,149 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
   allUsers,
   onDeleteAnyChat,
 }) => {
-  const [subTab, setSubTab] = useState<'chats' | 'users'>('chats');
+  const [subTab, setSubTab] = useState<'chats' | 'users' | 'ai_sync'>('chats');
   const [searchQuery, setSearchQuery] = useState('');
   const [modelFilter, setModelFilter] = useState<'all' | FrostModelId>('all');
   const [selectedChatKey, setSelectedChatKey] = useState<string>('');
+
+  // Netlify & Cloud AI Sync Diagnostics state
+  const [healthInfo, setHealthInfo] = useState<{
+    ok: boolean;
+    runtime?: string;
+    aiConfigured?: boolean;
+    aiKeySource?: string;
+  } | null>(null);
+  const [cloudDocPresent, setCloudDocPresent] = useState<boolean | null>(null);
+  const [diagMessage, setDiagMessage] = useState<string | null>(null);
+  const [syncingKey, setSyncingKey] = useState(false);
+  const [testingModels, setTestingModels] = useState(false);
+  const [modelTestResults, setModelTestResults] = useState<
+    Record<FrostModelId, { status: 'idle' | 'ok' | 'error'; detail: string; ms?: number }>
+  >({
+    'glace-1.0': { status: 'idle', detail: 'Not tested yet' },
+    'sub-zero-0.5': { status: 'idle', detail: 'Not tested yet' },
+    'frost-1.5': { status: 'idle', detail: 'Not tested yet' },
+  });
+
+  const refreshAiDiagnostics = async () => {
+    setDiagMessage(null);
+    try {
+      const token = await auth.currentUser?.getIdToken();
+      const res = await fetch('/api/health', {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      if (res.ok) {
+        setHealthInfo(await res.json());
+      }
+    } catch {
+      setHealthInfo({ ok: false, aiConfigured: false });
+    }
+    try {
+      const snap = await getDoc(doc(db, 'systemConfig', 'ai'));
+      setCloudDocPresent(snap.exists() && Boolean(snap.data()?.geminiApiKey));
+    } catch {
+      setCloudDocPresent(false);
+    }
+  };
+
+  useEffect(() => {
+    refreshAiDiagnostics();
+  }, []);
+
+  const handleSyncKeyToCloud = async () => {
+    setSyncingKey(true);
+    setDiagMessage(null);
+    try {
+      const token = await auth.currentUser?.getIdToken();
+      if (!token) throw new Error('Sign in required.');
+      const res = await fetch('/api/frost/ai-sync-key', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) {
+        setDiagMessage(
+          'This endpoint does not expose a server key yet. Add GEMINI_API_KEY in Netlify Site Settings -> Environment variables, or open the studio app once as Admin to sync automatically.'
+        );
+        return;
+      }
+      const data = await res.json();
+      if (!data?.configured || !data?.geminiApiKey) {
+        setDiagMessage('Server GEMINI_API_KEY is missing.');
+        return;
+      }
+      await setDoc(
+        doc(db, 'systemConfig', 'ai'),
+        {
+          id: 'ai',
+          geminiApiKey: String(data.geminiApiKey).trim(),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+      setCloudDocPresent(true);
+      setDiagMessage('AI key synced to Firestore cloud config. Netlify AI endpoints can now authenticate cleanly.');
+      await refreshAiDiagnostics();
+    } catch (err: any) {
+      setDiagMessage(err?.message || 'Unable to sync AI key.');
+    } finally {
+      setSyncingKey(false);
+    }
+  };
+
+  const handleTestAllModels = async () => {
+    setTestingModels(true);
+    setDiagMessage(null);
+    const token = await auth.currentUser?.getIdToken().catch(() => '');
+    const models: FrostModelId[] = ['glace-1.0', 'sub-zero-0.5', 'frost-1.5'];
+    await Promise.all(
+      models.map(async (modelId) => {
+        const started = performance.now();
+        try {
+          const res = await fetch('/api/frost/chat', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...(token ? { Authorization: `Bearer ${token}` } : {}),
+            },
+            body: JSON.stringify({
+              modelId,
+              prompt: 'Reply with OK in one short word.',
+              history: [],
+            }),
+          });
+          const elapsed = Math.round(performance.now() - started);
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || !data?.text) {
+            setModelTestResults((prev) => ({
+              ...prev,
+              [modelId]: {
+                status: 'error',
+                detail: data?.error || `HTTP ${res.status}`,
+                ms: elapsed,
+              },
+            }));
+          } else {
+            setModelTestResults((prev) => ({
+              ...prev,
+              [modelId]: {
+                status: 'ok',
+                detail: String(data.text).slice(0, 60),
+                ms: elapsed,
+              },
+            }));
+          }
+        } catch (err: any) {
+          setModelTestResults((prev) => ({
+            ...prev,
+            [modelId]: {
+              status: 'error',
+              detail: err?.message || 'Network error',
+            },
+          }));
+        }
+      })
+    );
+    setTestingModels(false);
+  };
 
   const userByUid = useMemo(() => {
     const map = new Map<string, UserProfileRecord>();
@@ -126,23 +271,23 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
             </div>
           </div>
 
-          <div className="fq-frost-soft inline-flex items-center gap-1 p-1 rounded-xl self-start lg:self-auto">
+          <div className="fq-frost-soft inline-flex flex-wrap items-center gap-1 p-1 rounded-xl self-start lg:self-auto">
             <button
               type="button"
               onClick={() => setSubTab('chats')}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap ${
+              className={`inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap ${
                 subTab === 'chats'
                   ? 'bg-white dark:bg-slate-800/90 text-slate-900 dark:text-white shadow-sm'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
               <MessageSquare className="w-3.5 h-3.5" />
-              All App Chats ({allChats.length})
+              All Chats ({allChats.length})
             </button>
             <button
               type="button"
               onClick={() => setSubTab('users')}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap ${
+              className={`inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap ${
                 subTab === 'users'
                   ? 'bg-white dark:bg-slate-800/90 text-slate-900 dark:text-white shadow-sm'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
@@ -150,6 +295,21 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
             >
               <Users className="w-3.5 h-3.5" />
               Users ({allUsers.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSubTab('ai_sync');
+                refreshAiDiagnostics();
+              }}
+              className={`inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap ${
+                subTab === 'ai_sync'
+                  ? 'bg-white dark:bg-slate-800/90 text-slate-900 dark:text-white shadow-sm'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <Cloud className="w-3.5 h-3.5" />
+              AI &amp; Netlify Sync
             </button>
           </div>
         </div>
@@ -187,7 +347,7 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
       {subTab === 'chats' ? (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* Left: Global Chat Stream List */}
-          <div className="lg:col-span-4 fq-frost rounded-2xl overflow-hidden flex flex-col max-h-[680px]">
+          <div className="lg:col-span-4 fq-frost rounded-2xl overflow-hidden flex flex-col max-h-72 lg:max-h-[680px]">
             <div className="p-3.5 border-b border-slate-200/60 dark:border-slate-800/70 space-y-2.5">
               <div className="relative">
                 <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -268,7 +428,7 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
           </div>
 
           {/* Right: Live Transcript Inspector */}
-          <div className="lg:col-span-8 fq-frost rounded-2xl flex flex-col h-[680px] overflow-hidden">
+          <div className="lg:col-span-8 fq-frost rounded-2xl flex flex-col h-[460px] sm:h-[580px] lg:h-[680px] overflow-hidden">
             {!activeChat ? (
               <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-2 text-slate-500 dark:text-slate-400">
                 <MessageSquare className="w-8 h-8 opacity-40" />
@@ -366,10 +526,10 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
             )}
           </div>
         </div>
-      ) : (
+      ) : subTab === 'users' ? (
         /* Registered Users Table */
         <div className="fq-frost rounded-2xl overflow-hidden">
-          <div className="px-5 py-4 border-b border-slate-200/60 dark:border-slate-800/70 flex items-center justify-between">
+          <div className="px-5 py-4 border-b border-slate-200/60 dark:border-slate-800/70 flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
               Registered Accounts ({allUsers.length})
             </h3>
@@ -429,6 +589,115 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
                 })}
               </tbody>
             </table>
+          </div>
+        </div>
+      ) : (
+        /* Netlify & Cloud AI Sync Diagnostics */
+        <div className="fq-frost rounded-2xl p-5 sm:p-6 space-y-6">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-200/60 dark:border-slate-800/70">
+            <div>
+              <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+                Netlify &amp; Cloud AI Model Diagnostics
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                Sync server AI configuration to Firestore cloud storage and test Glace 1.0, Sub Zero 0.5, and Frost 1.5 live.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={syncingKey}
+                onClick={handleSyncKeyToCloud}
+                className="fq-frost-soft inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 rounded-xl hover:bg-white/80 dark:hover:bg-slate-800/70 disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${syncingKey ? 'animate-spin' : ''}`} />
+                {syncingKey ? 'Syncing...' : 'Sync AI Key to Cloud'}
+              </button>
+              <button
+                type="button"
+                disabled={testingModels}
+                onClick={handleTestAllModels}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-sky-600 hover:bg-sky-700 rounded-xl disabled:opacity-50 shadow-sm shadow-sky-600/20"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                {testingModels ? 'Testing 3 Models...' : 'Verify All 3 Models'}
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="fq-frost-soft rounded-xl p-4 space-y-1">
+              <div className="text-xs text-slate-500 dark:text-slate-400">API Endpoint Runtime</div>
+              <div className="text-sm font-mono font-semibold text-slate-900 dark:text-white">
+                {healthInfo?.runtime || (healthInfo?.ok ? 'online' : 'unreachable')}
+              </div>
+            </div>
+            <div className="fq-frost-soft rounded-xl p-4 space-y-1">
+              <div className="text-xs text-slate-500 dark:text-slate-400">AI Endpoint Status</div>
+              <div
+                className={`text-sm font-semibold ${
+                  healthInfo?.aiConfigured
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : 'text-amber-600 dark:text-amber-400'
+                }`}
+              >
+                {healthInfo?.aiConfigured
+                  ? `Ready (${healthInfo.aiKeySource || 'configured'})`
+                  : 'Needs Cloud Sync or Env Var'}
+              </div>
+            </div>
+            <div className="fq-frost-soft rounded-xl p-4 space-y-1">
+              <div className="text-xs text-slate-500 dark:text-slate-400">Firestore Cloud Sync</div>
+              <div
+                className={`text-sm font-semibold ${
+                  cloudDocPresent
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : 'text-amber-600 dark:text-amber-400'
+                }`}
+              >
+                {cloudDocPresent === null
+                  ? 'Checking...'
+                  : cloudDocPresent
+                  ? 'Synced in /systemConfig/ai'
+                  : 'Not yet synced'}
+              </div>
+            </div>
+          </div>
+
+          {diagMessage && (
+            <div className="p-3.5 text-xs rounded-xl bg-sky-50/80 dark:bg-sky-950/40 text-sky-800 dark:text-sky-200 border border-sky-200/80 dark:border-sky-800/60">
+              {diagMessage}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            {(['glace-1.0', 'sub-zero-0.5', 'frost-1.5'] as FrostModelId[]).map((m) => {
+              const r = modelTestResults[m];
+              return (
+                <div key={m} className="fq-frost-soft rounded-xl p-4 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-semibold font-mono text-slate-900 dark:text-white">
+                      {m}
+                    </span>
+                    {r.status === 'ok' && (
+                      <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-600 dark:text-emerald-400">
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        {r.ms}ms
+                      </span>
+                    )}
+                    {r.status === 'error' && (
+                      <span className="inline-flex items-center gap-1 text-xs font-medium text-red-600 dark:text-red-400">
+                        <AlertCircle className="w-3.5 h-3.5" />
+                        Error
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-slate-600 dark:text-slate-300 break-words">
+                    {r.detail}
+                  </p>
+                </div>
+              );
+            })}
           </div>
         </div>
       )}

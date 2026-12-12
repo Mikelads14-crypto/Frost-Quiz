@@ -109,21 +109,57 @@ async function getAiClient(authHeader?: string): Promise<GoogleGenAI> {
 }
 
 async function generateWithFallback(ai: GoogleGenAI, primaryModel: string, params: any) {
+  const isTransientError = (err: any) => {
+    const msg = String(err?.message || err || '');
+    return /503|429|UNAVAILABLE|high demand|RESOURCE_EXHAUSTED|ECONNRESET|ETIMEDOUT/i.test(msg);
+  };
+
   try {
     return await ai.models.generateContent({ ...params, model: primaryModel });
-  } catch (err: any) {
-    const msg = String(err?.message || '');
-    if (
-      (msg.includes('503') ||
-        msg.includes('high demand') ||
-        msg.includes('UNAVAILABLE') ||
-        msg.includes('429')) &&
-      primaryModel !== 'gemini-3.5-flash-lite'
-    ) {
-      console.warn(`Primary model ${primaryModel} busy, falling back to gemini-3.5-flash-lite:`, msg);
+  } catch (firstErr: any) {
+    if (!isTransientError(firstErr)) throw firstErr;
+
+    if (!/429|RESOURCE_EXHAUSTED/i.test(String(firstErr?.message || ''))) {
+      await new Promise((r) => setTimeout(r, 450));
+      try {
+        return await ai.models.generateContent({ ...params, model: primaryModel });
+      } catch (retryErr: any) {
+        if (primaryModel !== 'gemini-3.5-flash-lite' && isTransientError(retryErr)) {
+          console.warn(`Primary model ${primaryModel} busy after retry, falling back to gemini-3.5-flash-lite.`);
+          return await ai.models.generateContent({ ...params, model: 'gemini-3.5-flash-lite' });
+        }
+        throw retryErr;
+      }
+    }
+
+    if (primaryModel !== 'gemini-3.5-flash-lite') {
+      console.warn(`Primary model ${primaryModel} rate-limited, falling back to gemini-3.5-flash-lite.`);
       return await ai.models.generateContent({ ...params, model: 'gemini-3.5-flash-lite' });
     }
-    throw err;
+    throw firstErr;
+  }
+}
+
+function parseJsonSafe(rawText: string): any {
+  const trimmed = (rawText || '').trim();
+  if (!trimmed) return {};
+  const stripped = trimmed
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  try {
+    return JSON.parse(stripped);
+  } catch {
+    const start = stripped.indexOf('{');
+    const end = stripped.lastIndexOf('}');
+    if (start !== -1 && end > start) {
+      try {
+        return JSON.parse(stripped.slice(start, end + 1));
+      } catch {
+        return {};
+      }
+    }
+    return {};
   }
 }
 
@@ -387,7 +423,7 @@ Requirements:
 - Use layered shapes, clean geometric gradients (<defs><linearGradient>...), crisp typography labels if appropriate, balanced composition, and high aesthetic polish.
 - Never use <script> tags or external URLs.`;
 
-        const svgResp = await generateWithFallback(ai, modelSpec.geminiModel, {
+        let svgResp = await generateWithFallback(ai, modelSpec.geminiModel, {
           contents: svgPrompt,
           config: {
             systemInstruction:
@@ -395,7 +431,21 @@ Requirements:
           },
         });
 
-        const cleanedSvg = sanitizeSvg(svgResp.text || '');
+        let cleanedSvg = sanitizeSvg(svgResp.text || '');
+        if (!cleanedSvg && modelSpec.geminiModel !== 'gemini-3.5-flash-lite') {
+          try {
+            svgResp = await ai.models.generateContent({
+              model: 'gemini-3.5-flash-lite',
+              contents: svgPrompt,
+              config: {
+                systemInstruction:
+                  'Output ONLY valid <svg viewBox="0 0 800 500" xmlns="http://www.w3.org/2000/svg">...</svg> markup.',
+              },
+            });
+            cleanedSvg = sanitizeSvg(svgResp.text || '');
+          } catch {}
+        }
+
         if (cleanedSvg) {
           const newCount = incrementDailyImageUsage(effectiveUserId, modelId);
           const svgBase64 = utf8ToBase64(cleanedSvg);
@@ -556,7 +606,7 @@ Rules for each question object:
         },
       });
 
-      const parsed = JSON.parse((response.text || '{}').trim());
+      const parsed = parseJsonSafe(response.text || '{}');
       return json(200, {
         title: parsed.title || 'Frost AI Generated Assessment',
         description: parsed.description || 'Generated automatically by Frost AI.',
@@ -608,7 +658,7 @@ Return JSON with: earnedPoints (number between 0 and ${maxPoints}), feedback (co
         },
       });
 
-      const parsed = JSON.parse((response.text || '{}').trim());
+      const parsed = parseJsonSafe(response.text || '{}');
       const factor = Math.pow(10, Number(decimalPrecision) || 2);
       const rawPoints = Math.min(Math.max(Number(parsed.earnedPoints) || 0, 0), Number(maxPoints) || 1);
       const earnedPoints = Math.round(rawPoints * factor) / factor;

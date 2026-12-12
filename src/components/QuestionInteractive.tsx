@@ -64,27 +64,49 @@ export const QuestionInteractive: React.FC<QuestionInteractiveProps> = ({
   const drawingRef = useRef(false);
 
   useEffect(() => {
-    if (question.type === 'drawing_canvas' && canvasRef.current && typeof value === 'string' && value.startsWith('data:image')) {
-      const ctx = canvasRef.current.getContext('2d');
+    if (question.type !== 'drawing_canvas' || !canvasRef.current) return;
+    const ctx = canvasRef.current.getContext('2d');
+    if (!ctx) return;
+    if (typeof value === 'string' && value.startsWith('data:image')) {
       const img = new Image();
       img.onload = () => {
-        if (ctx && canvasRef.current) {
-          ctx.clearRect(0, 0, canvasRef.current.width, canvasRef.current.height);
-          ctx.drawImage(img, 0, 0);
+        if (canvasRef.current) {
+          const c = canvasRef.current.getContext('2d');
+          c?.clearRect(0, 0, canvasRef.current.width, canvasRef.current.height);
+          c?.drawImage(img, 0, 0);
         }
       };
       img.src = value;
+    } else {
+      ctx.clearRect(0, 0, canvasRef.current.width, canvasRef.current.height);
     }
-  }, [question.id, question.type]);
+  }, [question.id, question.type, value]);
 
   // Audio recording state
   const [recording, setRecording] = useState(false);
+  const [mediaError, setMediaError] = useState<string | null>(null);
   const recognitionRef = useRef<any>(null);
+
+  useEffect(() => {
+    return () => {
+      try {
+        recognitionRef.current?.stop();
+      } catch {
+        // Ignore cleanup errors
+      }
+      recognitionRef.current = null;
+    };
+  }, [question.id]);
 
   const toggleAudioRecording = () => {
     if (disabled) return;
+    setMediaError(null);
     if (recording) {
-      recognitionRef.current?.stop();
+      try {
+        recognitionRef.current?.stop();
+      } catch {
+        // Ignore stop errors
+      }
       setRecording(false);
       return;
     }
@@ -93,26 +115,34 @@ export const QuestionInteractive: React.FC<QuestionInteractiveProps> = ({
       onChange((value ? value + ' ' : '') + '[Voice recording captured]');
       return;
     }
-    const rec = new SpeechRec();
-    rec.continuous = true;
-    rec.interimResults = false;
-    rec.lang = 'en-US';
-    rec.onresult = (event: any) => {
-      let transcript = '';
-      for (let i = event.resultIndex; i < event.results.length; i++) {
-        if (event.results[i].isFinal) {
-          transcript += event.results[i][0].transcript + ' ';
+    try {
+      const rec = new SpeechRec();
+      rec.continuous = true;
+      rec.interimResults = false;
+      rec.lang = 'en-US';
+      rec.onresult = (event: any) => {
+        let transcript = '';
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          if (event.results[i].isFinal) {
+            transcript += event.results[i][0].transcript + ' ';
+          }
         }
-      }
-      if (transcript.trim()) {
-        onChange(((typeof value === 'string' ? value : '') + ' ' + transcript.trim()).trim());
-      }
-    };
-    rec.onerror = () => setRecording(false);
-    rec.onend = () => setRecording(false);
-    recognitionRef.current = rec;
-    rec.start();
-    setRecording(true);
+        if (transcript.trim()) {
+          onChange(((typeof value === 'string' ? value : '') + ' ' + transcript.trim()).trim());
+        }
+      };
+      rec.onerror = () => {
+        setRecording(false);
+        setMediaError('Microphone speech capture failed or permission was denied. You can type your response below.');
+      };
+      rec.onend = () => setRecording(false);
+      recognitionRef.current = rec;
+      rec.start();
+      setRecording(true);
+    } catch {
+      setRecording(false);
+      setMediaError('Unable to start voice recording. Check microphone permissions or type your response below.');
+    }
   };
 
   // Single-Choice Radio Types
@@ -277,7 +307,7 @@ export const QuestionInteractive: React.FC<QuestionInteractiveProps> = ({
   if (question.type === 'nps_scale') {
     return (
       <div className="space-y-2">
-        <div className="grid grid-cols-11 gap-1.5">
+        <div className="grid grid-cols-6 sm:grid-cols-11 gap-1.5">
           {Array.from({ length: 11 }, (_, n) => {
             const active = Number(value) === n && value !== '' && value !== undefined;
             return (
@@ -290,7 +320,7 @@ export const QuestionInteractive: React.FC<QuestionInteractiveProps> = ({
                   backgroundColor: active ? choiceColor : undefined,
                   borderColor: active ? choiceColor : undefined,
                 }}
-                className={`py-2.5 text-sm font-mono tabular-nums font-medium rounded-lg border transition-colors ${
+                className={`min-h-[40px] py-2 text-sm font-mono tabular-nums font-medium rounded-lg border transition-colors ${
                   active
                     ? 'text-white'
                     : 'border-slate-200 dark:border-slate-700 hover:border-slate-400'
@@ -1090,15 +1120,21 @@ export const QuestionInteractive: React.FC<QuestionInteractiveProps> = ({
             onChange={async (e) => {
               const file = e.target.files?.[0];
               if (!file) return;
-              if (file.type.startsWith('image/')) {
-                const compressed = await compressImageFile(file, 720, 0.75);
-                onChange({ name: file.name, dataUrl: compressed, type: file.type });
-              } else {
-                onChange({ name: file.name, size: file.size, type: file.type });
+              setMediaError(null);
+              try {
+                if (file.type.startsWith('image/')) {
+                  const compressed = await compressImageFile(file, 720, 0.75);
+                  onChange({ name: file.name, dataUrl: compressed, type: file.type });
+                } else {
+                  onChange({ name: file.name, size: file.size, type: file.type });
+                }
+              } catch {
+                setMediaError('Could not process that image file. Please choose another image.');
               }
             }}
           />
         </label>
+        {mediaError && <p className="text-xs text-red-600">{mediaError}</p>}
         {value?.name && (
           <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-700 space-y-2 max-w-md">
             <div className="text-xs font-medium text-slate-700 dark:text-slate-300">
@@ -1138,10 +1174,11 @@ export const QuestionInteractive: React.FC<QuestionInteractiveProps> = ({
           </button>
           {recording && <span className="text-xs text-red-600 font-medium">Listening...</span>}
         </div>
+        {mediaError && <p className="text-xs text-red-600">{mediaError}</p>}
         <textarea
           rows={3}
           disabled={disabled}
-          value={value || ''}
+          value={value ?? ''}
           onChange={(e) => onChange(e.target.value)}
           placeholder="Spoken audio transcript appears here (or type notes)..."
           className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
