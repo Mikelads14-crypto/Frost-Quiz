@@ -35,7 +35,6 @@ export const QuestionInteractive: React.FC<QuestionInteractiveProps> = ({
 }) => {
   const options = shuffledOptions || question.options || [];
   const choiceColor = config.radioCheckboxColor || '#0284c7';
-  const hoverTint = config.radioCheckboxHoverTint || '#e0f2fe';
 
   const choiceStyleVars = {
     '--fq-choice-color': choiceColor,
@@ -43,19 +42,23 @@ export const QuestionInteractive: React.FC<QuestionInteractiveProps> = ({
   } as React.CSSProperties;
 
   const getLayoutGridClass = (layout: string) => {
+    const yGap = config.compactOptionSpacing ? 'gap-y-2' : 'gap-y-3.5';
     switch (layout) {
       case 'horizontal':
-        return 'flex flex-wrap gap-3';
+        return `flex flex-wrap items-center gap-x-8 ${yGap}`;
+      case 'aligned':
       case 'grid_2':
+        return `grid grid-cols-1 sm:grid-cols-2 gap-x-8 ${yGap} items-start`;
       case 'grid_3':
+        return `grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-8 ${yGap} items-start`;
       case 'grid_4':
+        return `grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-x-8 ${yGap} items-start`;
       case 'vertical':
       default:
-        return 'flex flex-col gap-2.5';
+        return `flex flex-col ${config.compactOptionSpacing ? 'gap-2' : 'gap-3.5'}`;
     }
   };
 
-  const optionPad = config.compactOptionSpacing ? 'px-3 py-2' : 'px-4 py-3';
 
   // Drawing canvas state
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -150,6 +153,7 @@ export const QuestionInteractive: React.FC<QuestionInteractiveProps> = ({
     question.type === 'yes_no' ||
     question.type === 'likert_scale'
   ) {
+    const isHorizontal = config.radioButtonLayout === 'horizontal';
     return (
       <div className={getLayoutGridClass(config.radioButtonLayout)} style={choiceStyleVars}>
         {options.map((opt) => {
@@ -157,19 +161,11 @@ export const QuestionInteractive: React.FC<QuestionInteractiveProps> = ({
           return (
             <label
               key={opt.id}
-              style={{
-                borderColor: checked ? choiceColor : undefined,
-                backgroundColor: checked ? `${choiceColor}12` : undefined,
-              }}
-              className={`flex items-start gap-3 ${optionPad} rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer transition-colors ${
+              className={`group ${
+                isHorizontal ? 'inline-flex' : 'flex'
+              } items-start gap-3 py-1.5 px-0.5 cursor-pointer select-none transition-colors ${
                 disabled ? 'opacity-70 cursor-not-allowed' : ''
-              } ${config.radioButtonLayout === 'horizontal' ? 'min-w-[140px] flex-1' : ''}`}
-              onMouseEnter={(e) => {
-                if (!checked && !disabled) e.currentTarget.style.backgroundColor = `${hoverTint}55`;
-              }}
-              onMouseLeave={(e) => {
-                if (!checked) e.currentTarget.style.backgroundColor = '';
-              }}
+              }`}
             >
               <input
                 type="radio"
@@ -177,10 +173,14 @@ export const QuestionInteractive: React.FC<QuestionInteractiveProps> = ({
                 checked={checked}
                 disabled={disabled}
                 onChange={() => onChange(opt.id)}
-                className="fq-radio mt-0.5"
+                className="fq-radio mt-0.5 shrink-0"
               />
               <div
-                className="fq-rich-content text-sm leading-relaxed flex-1 min-w-0"
+                className={`fq-rich-content text-sm leading-relaxed flex-1 min-w-0 transition-colors ${
+                  checked
+                    ? 'font-medium text-slate-900 dark:text-slate-100'
+                    : 'text-slate-700 dark:text-slate-300 group-hover:text-slate-900 dark:group-hover:text-slate-100'
+                }`}
                 dangerouslySetInnerHTML={{ __html: sanitizeRichHtml(opt.html) }}
               />
             </label>
@@ -201,6 +201,7 @@ export const QuestionInteractive: React.FC<QuestionInteractiveProps> = ({
         onChange([...selected, id]);
       }
     };
+    const isHorizontal = config.checkboxLayout === 'horizontal';
     return (
       <div className={getLayoutGridClass(config.checkboxLayout)} style={choiceStyleVars}>
         {options.map((opt) => {
@@ -208,23 +209,25 @@ export const QuestionInteractive: React.FC<QuestionInteractiveProps> = ({
           return (
             <label
               key={opt.id}
-              style={{
-                borderColor: checked ? choiceColor : undefined,
-                backgroundColor: checked ? `${choiceColor}12` : undefined,
-              }}
-              className={`flex items-start gap-3 ${optionPad} rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer transition-colors ${
+              className={`group ${
+                isHorizontal ? 'inline-flex' : 'flex'
+              } items-start gap-3 py-1.5 px-0.5 cursor-pointer select-none transition-colors ${
                 disabled ? 'opacity-70 cursor-not-allowed' : ''
-              } ${config.checkboxLayout === 'horizontal' ? 'min-w-[150px] flex-1' : ''}`}
+              }`}
             >
               <input
                 type="checkbox"
                 checked={checked}
                 disabled={disabled}
                 onChange={() => toggle(opt.id)}
-                className="fq-checkbox mt-0.5"
+                className="fq-checkbox mt-0.5 shrink-0"
               />
               <div
-                className="fq-rich-content text-sm leading-relaxed flex-1 min-w-0"
+                className={`fq-rich-content text-sm leading-relaxed flex-1 min-w-0 transition-colors ${
+                  checked
+                    ? 'font-medium text-slate-900 dark:text-slate-100'
+                    : 'text-slate-700 dark:text-slate-300 group-hover:text-slate-900 dark:group-hover:text-slate-100'
+                }`}
                 dangerouslySetInnerHTML={{ __html: sanitizeRichHtml(opt.html) }}
               />
             </label>
@@ -255,47 +258,51 @@ export const QuestionInteractive: React.FC<QuestionInteractiveProps> = ({
 
   // Image Choice
   if (question.type === 'image_choice') {
+    const isHorizontal = config.radioButtonLayout === 'horizontal';
     return (
-      <div className="flex flex-col gap-3 max-w-2xl" style={choiceStyleVars}>
+      <div className={getLayoutGridClass(config.radioButtonLayout)} style={choiceStyleVars}>
         {options.map((opt) => {
           const checked = value === opt.id;
           return (
-            <button
-              type="button"
+            <label
               key={opt.id}
-              disabled={disabled}
-              onClick={() => onChange(opt.id)}
-              style={{
-                borderColor: checked ? choiceColor : undefined,
-                backgroundColor: checked ? `${choiceColor}0d` : undefined,
-              }}
-              className="text-left rounded-lg border-2 border-slate-200 dark:border-slate-700 overflow-hidden bg-white dark:bg-slate-900 transition-colors flex flex-col sm:flex-row items-stretch"
+              className={`group ${
+                isHorizontal ? 'inline-flex' : 'flex'
+              } items-start gap-3 py-1.5 px-0.5 cursor-pointer select-none transition-colors ${
+                disabled ? 'opacity-70 cursor-not-allowed' : ''
+              }`}
             >
-              {opt.imageUrl ? (
-                <img
-                  src={opt.imageUrl}
-                  alt="Option visual"
-                  referrerPolicy="no-referrer"
-                  className="w-full sm:w-44 h-36 sm:h-auto object-cover bg-slate-100 dark:bg-slate-800 shrink-0"
-                />
-              ) : (
-                <div className="w-full sm:w-44 h-24 sm:h-auto bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-xs text-slate-400 shrink-0">
-                  Visual Choice
-                </div>
-              )}
-              <div className="p-3.5 flex items-center gap-3 flex-1">
-                <input
-                  type="radio"
-                  readOnly
-                  checked={checked}
-                  className="fq-radio pointer-events-none mt-0.5"
-                />
+              <input
+                type="radio"
+                name={`q-${question.id}`}
+                checked={checked}
+                disabled={disabled}
+                onChange={() => onChange(opt.id)}
+                className="fq-radio mt-0.5 shrink-0"
+              />
+              <div className="flex flex-col gap-2 flex-1 min-w-0">
+                {opt.imageUrl ? (
+                  <img
+                    src={opt.imageUrl}
+                    alt="Option visual"
+                    referrerPolicy="no-referrer"
+                    className="w-44 h-28 object-cover rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800"
+                  />
+                ) : (
+                  <div className="w-44 h-20 bg-slate-100 dark:bg-slate-800 rounded-lg flex items-center justify-center text-xs text-slate-400">
+                    Visual Choice
+                  </div>
+                )}
                 <div
-                  className="fq-rich-content text-sm flex-1"
+                  className={`fq-rich-content text-sm leading-relaxed transition-colors ${
+                    checked
+                      ? 'font-medium text-slate-900 dark:text-slate-100'
+                      : 'text-slate-700 dark:text-slate-300 group-hover:text-slate-900 dark:group-hover:text-slate-100'
+                  }`}
                   dangerouslySetInnerHTML={{ __html: sanitizeRichHtml(opt.html) }}
                 />
               </div>
-            </button>
+            </label>
           );
         })}
       </div>

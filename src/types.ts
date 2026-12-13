@@ -210,8 +210,8 @@ export interface QuizConfig {
   // 5. Layout, Pagination & Input Styles (13)
   paginationMode: 'all_in_one' | 'one_per_page' | 'custom_per_page' | 'by_section';
   questionsPerPage: number;
-  radioButtonLayout: 'vertical' | 'horizontal' | 'grid_2' | 'grid_3' | 'grid_4';
-  checkboxLayout: 'vertical' | 'horizontal' | 'grid_2' | 'grid_3';
+  radioButtonLayout: 'vertical' | 'horizontal' | 'aligned' | 'grid_2' | 'grid_3' | 'grid_4';
+  checkboxLayout: 'vertical' | 'horizontal' | 'aligned' | 'grid_2' | 'grid_3';
   allowBackNavigation: boolean;
   showQuestionNavigator: boolean;
   allowFlagForReview: boolean;
