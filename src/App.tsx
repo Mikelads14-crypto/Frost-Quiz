@@ -27,7 +27,14 @@ import {
 } from './types';
 import { DEFAULT_QUIZ_CONFIG, TOTAL_CONFIG_COUNT } from './data/quizConfigs';
 import { createDefaultQuestion } from './data/questionTypes';
-import { generateSafeId, slugifyTitle } from './utils/sanitize';
+import {
+  estimateJsonByteSize,
+  generateSafeId,
+  restoreFromFirestore,
+  sanitizeForFirestore,
+  sanitizeSlugId,
+  slugifyTitle,
+} from './utils/sanitize';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { AuthView } from './components/AuthView';
 import { QuizBuilderView } from './components/QuizBuilderView';
@@ -181,7 +188,8 @@ function buildStarterQuiz(ownerId: string, withSampleQuestions: boolean): QuizDo
       ]
     : [createDefaultQuestion('multiple_choice', 2)];
 
-  const totalPoints = Number(questions.reduce((s, q) => s + q.points, 0).toFixed(2));
+  const totalPoints = Number(questions.reduce((s, q) => s + (Number(q.points) || 0), 0).toFixed(2));
+  const safeLongSlug = sanitizeSlugId(`${slugifyTitle(title)}-${shortCode}`, `${id}-${shortCode}`, 160);
   return {
     id,
     ownerId,
@@ -190,7 +198,7 @@ function buildStarterQuiz(ownerId: string, withSampleQuestions: boolean): QuizDo
       ? 'Starter proctored assessment demonstrating rich text formulas, partial grading, and decimal scoring.'
       : '',
     shortCode,
-    longSlug: `${slugifyTitle(title)}-${shortCode}`,
+    longSlug: safeLongSlug,
     status: 'published',
     questions,
     config: { ...DEFAULT_QUIZ_CONFIG },
@@ -198,6 +206,88 @@ function buildStarterQuiz(ownerId: string, withSampleQuestions: boolean): QuizDo
     submissionCount: 0,
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
+  };
+}
+
+function isFirestoreNotFoundError(err: unknown): boolean {
+  const code = (err as { code?: string })?.code || '';
+  const msg = err instanceof Error ? err.message : String(err || '');
+  return code === 'not-found' || /no document to update/i.test(msg);
+}
+
+function prepareQuizForSave(quizToSave: QuizDocument, ownerId: string) {
+  const safeId = sanitizeSlugId(quizToSave.id, generateSafeId('quiz'), 128);
+  const cleanTitle = (quizToSave.title || '').trim().slice(0, 240) || 'Untitled Quiz';
+  const cleanDescription = String(quizToSave.description || '').slice(0, 4000);
+  const safeShortCode = sanitizeSlugId(
+    quizToSave.shortCode,
+    sanitizeSlugId(safeId.slice(-8), 'quiz01', 32),
+    32
+  );
+  const safeLongSlug = sanitizeSlugId(
+    quizToSave.longSlug || `${slugifyTitle(cleanTitle)}-${safeShortCode}`,
+    `${safeId}-${safeShortCode}`,
+    160
+  );
+  const safeStatus: QuizDocument['status'] = ['draft', 'published', 'archived'].includes(
+    quizToSave.status
+  )
+    ? quizToSave.status
+    : 'published';
+
+  const rawQuestions: QuizQuestion[] = Array.isArray(quizToSave.questions)
+    ? quizToSave.questions.slice(0, 200).map((q) => {
+        const pts = Number(q.points);
+        return {
+          ...q,
+          id: sanitizeSlugId(q.id, generateSafeId('q'), 128),
+          promptHtml: String(q.promptHtml ?? ''),
+          correctionHtml: String(q.correctionHtml ?? ''),
+          points: Number.isFinite(pts) && pts >= 0 ? pts : 0,
+          required: Boolean(q.required),
+          options: Array.isArray(q.options) ? q.options : [],
+        };
+      })
+    : [];
+
+  const totalPointsRaw = rawQuestions.reduce((sum, q) => sum + (Number(q.points) || 0), 0);
+  const totalPoints = Number.isFinite(totalPointsRaw)
+    ? Math.max(0, Number(totalPointsRaw.toFixed(2)))
+    : 0;
+
+  const cleanConfig = sanitizeForFirestore({
+    ...DEFAULT_QUIZ_CONFIG,
+    ...(quizToSave.config || {}),
+    isPublished: safeStatus === 'published',
+  });
+
+  const cleanQuestionsForFirestore = sanitizeForFirestore(rawQuestions);
+  const safeSubmissionCount = Math.max(0, Math.floor(Number(quizToSave.submissionCount) || 0));
+
+  const cleanQuiz: QuizDocument = {
+    ...quizToSave,
+    id: safeId,
+    ownerId,
+    title: cleanTitle,
+    description: cleanDescription,
+    shortCode: safeShortCode,
+    longSlug: safeLongSlug,
+    status: safeStatus,
+    questions: rawQuestions,
+    config: {
+      ...DEFAULT_QUIZ_CONFIG,
+      ...(quizToSave.config || {}),
+      isPublished: safeStatus === 'published',
+    },
+    totalPoints,
+    submissionCount: safeSubmissionCount,
+    updatedAt: new Date().toISOString(),
+  };
+
+  return {
+    cleanQuiz,
+    cleanQuestionsForFirestore,
+    cleanConfig,
   };
 }
 
@@ -237,6 +327,8 @@ function FrostQuizApp() {
   // UI feedback & connectivity
   const isOnline = useOnlineStatus();
   const [savingQuiz, setSavingQuiz] = useState(false);
+  const [saveQuizStatus, setSaveQuizStatus] = useState<'idle' | 'saving' | 'saved' | 'offline' | 'error'>('idle');
+  const [saveQuizError, setSaveQuizError] = useState<string | null>(null);
   const [syncingOffline, setSyncingOffline] = useState(false);
   const [pendingOpsCount, setPendingOpsCount] = useState(0);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -245,6 +337,11 @@ function FrostQuizApp() {
 
   const quizzesRef = useRef<QuizDocument[]>([]);
   quizzesRef.current = quizzes;
+  const editingQuizRef = useRef<QuizDocument | null>(null);
+  editingQuizRef.current = editingQuiz;
+  const saveInFlightRef = useRef(false);
+  const queuedSaveRef = useRef<{ quiz: QuizDocument; silent: boolean } | null>(null);
+  const autoSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const knownLiveSessionsRef = useRef<Map<string, LiveProctorSession>>(new Map());
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -263,6 +360,7 @@ function FrostQuizApp() {
   useEffect(() => {
     return () => {
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
     };
   }, []);
 
@@ -414,7 +512,7 @@ function FrostQuizApp() {
           try {
             const directSnap = await getDoc(doc(db, 'quizzes', directId));
             if (!cancelled && directSnap.exists()) {
-              const qData = directSnap.data() as QuizDocument;
+              const qData = restoreFromFirestore(directSnap.data() as QuizDocument);
               setPublicQuiz({
                 ...qData,
                 id: directSnap.id,
@@ -434,7 +532,7 @@ function FrostQuizApp() {
             if (targetQuizId && /^[a-zA-Z0-9_-]{1,128}$/.test(targetQuizId)) {
               const quizSnap = await getDoc(doc(db, 'quizzes', targetQuizId));
               if (!cancelled && quizSnap.exists()) {
-                const qData = quizSnap.data() as QuizDocument;
+                const qData = restoreFromFirestore(quizSnap.data() as QuizDocument);
                 setPublicQuiz({
                   ...qData,
                   id: quizSnap.id,
@@ -453,9 +551,10 @@ function FrostQuizApp() {
           if (res.ok) {
             const data = await res.json();
             if (!cancelled && data?.quiz) {
+              const qData = restoreFromFirestore(data.quiz as QuizDocument);
               setPublicQuiz({
-                ...data.quiz,
-                config: { ...DEFAULT_QUIZ_CONFIG, ...(data.quiz.config || {}) },
+                ...qData,
+                config: { ...DEFAULT_QUIZ_CONFIG, ...(qData.config || {}) },
               });
               setPublicLoading(false);
               return;
@@ -502,7 +601,7 @@ function FrostQuizApp() {
         );
         const sSnap = await getDocs(sQuery);
         sSnap.docs.forEach((sd) => {
-          allSubs.push({ ...(sd.data() as SubmissionDocument), id: sd.id });
+          allSubs.push({ ...restoreFromFirestore(sd.data() as SubmissionDocument), id: sd.id });
         });
       } catch (subErr) {
         console.warn('Sub load warning:', subErr);
@@ -536,10 +635,11 @@ function FrostQuizApp() {
       const qQuery = query(collection(db, 'quizzes'), where('ownerId', '==', uid), limit(60));
       const qSnap = await getDocs(qQuery);
       const remoteQuizzes: QuizDocument[] = qSnap.docs.map((d) => {
-        const data = d.data() as QuizDocument;
+        const data = restoreFromFirestore(d.data() as QuizDocument);
         return {
           ...data,
           id: d.id,
+          questions: Array.isArray(data.questions) ? data.questions : [],
           config: { ...DEFAULT_QUIZ_CONFIG, ...(data.config || {}) },
         };
       });
@@ -609,6 +709,95 @@ function FrostQuizApp() {
     loadCreatorWorkspace(user.uid);
   }, [authReady, user, loadCreatorWorkspace]);
 
+  const writeQuizDocumentToFirestore = useCallback(
+    async (quizToSave: QuizDocument, ownerId: string) => {
+      const prepared = prepareQuizForSave(quizToSave, ownerId);
+      const { cleanQuiz, cleanQuestionsForFirestore, cleanConfig } = prepared;
+
+      const sizeCheckPayload = {
+        id: cleanQuiz.id,
+        ownerId,
+        title: cleanQuiz.title,
+        description: cleanQuiz.description,
+        shortCode: cleanQuiz.shortCode,
+        longSlug: cleanQuiz.longSlug,
+        status: cleanQuiz.status,
+        questions: cleanQuestionsForFirestore,
+        config: cleanConfig,
+        totalPoints: cleanQuiz.totalPoints,
+        submissionCount: cleanQuiz.submissionCount,
+      };
+      const approxBytes = estimateJsonByteSize(sizeCheckPayload);
+      if (approxBytes > 960_000) {
+        throw new Error(
+          'Quiz exceeds the 1 MB cloud limit (reduce or remove oversized embedded images). Your edits remain saved locally.'
+        );
+      }
+
+      const ref = doc(db, 'quizzes', cleanQuiz.id);
+      let existingSnap;
+      try {
+        existingSnap = await getDoc(ref);
+      } catch {
+        existingSnap = null;
+      }
+
+      const existingData = existingSnap?.exists() ? existingSnap.data() : null;
+      const canUpdateExisting = Boolean(
+        existingSnap?.exists() &&
+          existingData?.ownerId === ownerId &&
+          existingData?.createdAt &&
+          typeof existingData?.submissionCount === 'number'
+      );
+
+      const writeFreshSetDoc = async () => {
+        await setDoc(ref, {
+          id: cleanQuiz.id,
+          ownerId,
+          title: cleanQuiz.title,
+          description: cleanQuiz.description,
+          shortCode: cleanQuiz.shortCode,
+          longSlug: cleanQuiz.longSlug,
+          status: cleanQuiz.status,
+          questions: cleanQuestionsForFirestore,
+          config: cleanConfig,
+          totalPoints: cleanQuiz.totalPoints,
+          submissionCount: cleanQuiz.submissionCount,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      };
+
+      if (canUpdateExisting) {
+        try {
+          await updateDoc(ref, {
+            title: cleanQuiz.title,
+            description: cleanQuiz.description,
+            shortCode: cleanQuiz.shortCode,
+            longSlug: cleanQuiz.longSlug,
+            status: cleanQuiz.status,
+            questions: cleanQuestionsForFirestore,
+            config: cleanConfig,
+            totalPoints: cleanQuiz.totalPoints,
+            updatedAt: serverTimestamp(),
+          });
+        } catch (updateErr) {
+          if (isFirestoreNotFoundError(updateErr)) {
+            await writeFreshSetDoc();
+          } else {
+            throw updateErr;
+          }
+        }
+      } else {
+        await writeFreshSetDoc();
+      }
+
+      await syncQuizLinksToFirestore(cleanQuiz);
+      return cleanQuiz;
+    },
+    [syncQuizLinksToFirestore]
+  );
+
   // Flush queued offline quiz creations, edits, and deletions whenever internet returns
   const syncPendingOfflineQuizzes = useCallback(async () => {
     if (!user || !isOnline || syncingOffline) return;
@@ -623,6 +812,7 @@ function FrostQuizApp() {
     setSyncingOffline(true);
     const remaining: PendingQuizOp[] = [];
     let syncedCount = 0;
+    let firstSyncError: string | null = null;
 
     for (const op of queue) {
       try {
@@ -636,50 +826,17 @@ function FrostQuizApp() {
           }
           syncedCount++;
         } else if (op.type === 'upsert' && op.quiz) {
-          const qz = op.quiz;
-          const ref = doc(db, 'quizzes', qz.id);
-          let docExists = false;
-          try {
-            const snap = await getDoc(ref);
-            docExists = snap.exists();
-          } catch {
-            docExists = false;
-          }
-          if (docExists) {
-            await updateDoc(ref, {
-              title: qz.title,
-              description: qz.description,
-              shortCode: qz.shortCode,
-              longSlug: qz.longSlug,
-              status: qz.status,
-              questions: qz.questions.slice(0, 200),
-              config: qz.config,
-              totalPoints: qz.totalPoints,
-              updatedAt: serverTimestamp(),
-            });
-          } else {
-            await setDoc(ref, {
-              id: qz.id,
-              ownerId: user.uid,
-              title: qz.title,
-              description: qz.description,
-              shortCode: qz.shortCode,
-              longSlug: qz.longSlug,
-              status: qz.status,
-              questions: qz.questions.slice(0, 200),
-              config: qz.config,
-              totalPoints: qz.totalPoints,
-              submissionCount: qz.submissionCount || 0,
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            });
-          }
-          await syncQuizLinksToFirestore(qz);
+          const savedClean = await writeQuizDocumentToFirestore(op.quiz, user.uid);
+          const nextList = quizzesRef.current.some((q) => q.id === savedClean.id)
+            ? quizzesRef.current.map((q) => (q.id === savedClean.id ? savedClean : q))
+            : [savedClean, ...quizzesRef.current];
+          setQuizzes(nextList);
           syncedCount++;
         }
       } catch (err) {
-        if (isOfflineOrNetworkError(err)) {
-          remaining.push(op);
+        remaining.push(op);
+        if (!isOfflineOrNetworkError(err) && !firstSyncError) {
+          firstSyncError = err instanceof Error ? err.message : 'Unable to sync one or more quizzes.';
         }
       }
     }
@@ -691,8 +848,10 @@ function FrostQuizApp() {
 
     if (syncedCount > 0) {
       showToast(`Synced ${syncedCount} offline quiz change${syncedCount === 1 ? '' : 's'} to cloud.`);
+    } else if (firstSyncError) {
+      showToast(`Offline sync issue: ${firstSyncError}`);
     }
-  }, [user, isOnline, syncingOffline, syncQuizLinksToFirestore, showToast]);
+  }, [user, isOnline, syncingOffline, writeQuizDocumentToFirestore, showToast]);
 
   useEffect(() => {
     if (!authReady || !user || !isOnline) return;
@@ -792,131 +951,166 @@ function FrostQuizApp() {
     return unsub;
   }, [authReady, user, refreshSubmissions, showToast]);
 
+  const upsertQuizLocally = useCallback(
+    (cleanQuiz: QuizDocument, queueForSync: boolean, syncEditingState = false) => {
+      if (!user) return;
+      const quizCacheKey = `fq_quizzes_cache_${user.uid}`;
+      const pendingOpsKey = `fq_pending_quiz_ops_${user.uid}`;
+      const nextList = quizzesRef.current.some((q) => q.id === cleanQuiz.id)
+        ? quizzesRef.current.map((q) => (q.id === cleanQuiz.id ? cleanQuiz : q))
+        : [cleanQuiz, ...quizzesRef.current];
+      setQuizzes(nextList);
+      writeLocalJson(quizCacheKey, nextList);
+      if (syncEditingState && editingQuizRef.current?.id === cleanQuiz.id) {
+        setEditingQuiz(cleanQuiz);
+      }
+
+      if (queueForSync) {
+        const queue = readLocalJson<PendingQuizOp[]>(pendingOpsKey, []).filter(
+          (op) => op.quizId !== cleanQuiz.id
+        );
+        queue.push({ quizId: cleanQuiz.id, type: 'upsert', quiz: cleanQuiz, updatedAt: Date.now() });
+        writeLocalJson(pendingOpsKey, queue);
+        setPendingOpsCount(queue.length);
+      }
+    },
+    [user]
+  );
+
+  const handleSaveQuiz = useCallback(
+    async (quizToSave: QuizDocument, options?: { silent?: boolean }) => {
+      if (!user) return;
+      if (autoSaveTimerRef.current) {
+        clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+      }
+
+      const silent = Boolean(options?.silent);
+
+      // Serialize concurrent saves so newer edits are never overwritten by an older in-flight save
+      if (saveInFlightRef.current) {
+        queuedSaveRef.current = { quiz: quizToSave, silent };
+        return;
+      }
+
+      saveInFlightRef.current = true;
+      setSavingQuiz(true);
+      setSaveQuizStatus('saving');
+      setSaveQuizError(null);
+
+      const path = 'quizzes';
+      const pendingOpsKey = `fq_pending_quiz_ops_${user.uid}`;
+      const { cleanQuiz } = prepareQuizForSave(quizToSave, user.uid);
+
+      // Always persist locally first so user edits can never be lost
+      upsertQuizLocally(cleanQuiz, false, !silent);
+
+      const saveLocallyOffline = (toastMsg?: string) => {
+        upsertQuizLocally(cleanQuiz, true, !silent);
+        setSaveQuizStatus('offline');
+        setSaveQuizError(null);
+        if (!silent || toastMsg) {
+          showToast(toastMsg || 'Saved locally offline. It will sync to cloud once you are back online.');
+        }
+      };
+
+      try {
+        if (typeof navigator !== 'undefined' && !navigator.onLine) {
+          saveLocallyOffline();
+          return;
+        }
+
+        try {
+          await writeQuizDocumentToFirestore(cleanQuiz, user.uid);
+
+          // Only mark synced if no newer edit arrived while writing
+          const queued = queuedSaveRef.current;
+          if (!queued || queued.quiz.id !== cleanQuiz.id) {
+            const remainingQueue = readLocalJson<PendingQuizOp[]>(pendingOpsKey, []).filter(
+              (op) => op.quizId !== cleanQuiz.id
+            );
+            writeLocalJson(pendingOpsKey, remainingQueue);
+            setPendingOpsCount(remainingQueue.length);
+            setSaveQuizStatus('saved');
+            setSaveQuizError(null);
+            if (!silent) {
+              showToast('Quiz saved and share link updated.');
+            }
+          }
+        } catch (err) {
+          if (isOfflineOrNetworkError(err)) {
+            saveLocallyOffline();
+          } else {
+            // Preserve locally in sync queue even if cloud rejected it
+            upsertQuizLocally(cleanQuiz, true);
+            const rawMsg = err instanceof Error ? err.message : String(err || 'Failed to save quiz.');
+            setSaveQuizStatus('error');
+            setSaveQuizError(rawMsg);
+            showToast(`Cloud save failed (kept locally): ${rawMsg}`);
+            if (rawMsg.includes('1 MB cloud limit')) {
+              return;
+            }
+            handleFirestoreError(err, OperationType.WRITE, `${path}/${cleanQuiz.id}`);
+          }
+        }
+      } finally {
+        saveInFlightRef.current = false;
+        setSavingQuiz(false);
+        const queued = queuedSaveRef.current;
+        if (queued) {
+          queuedSaveRef.current = null;
+          void handleSaveQuiz(queued.quiz, { silent: queued.silent });
+        }
+      }
+    },
+    [user, upsertQuizLocally, writeQuizDocumentToFirestore, showToast]
+  );
+
   // Quiz CRUD Operations
   const handleCreateNewQuiz = (withSample = false) => {
     if (!user) return;
     const fresh = buildStarterQuiz(user.uid, withSample);
+    setSaveQuizError(null);
     setEditingQuiz(fresh);
+    upsertQuizLocally(fresh, true);
     setActiveTab('builder');
+    void handleSaveQuiz(fresh, { silent: true }).catch(() => {});
   };
 
-  const handleSaveQuiz = async (quizToSave: QuizDocument) => {
-    if (!user) return;
-    setSavingQuiz(true);
-    const path = 'quizzes';
-    const quizCacheKey = `fq_quizzes_cache_${user.uid}`;
-    const pendingOpsKey = `fq_pending_quiz_ops_${user.uid}`;
+  const handleBuilderQuizChange = useCallback(
+    (next: QuizDocument) => {
+      if (!user) return;
+      const updated: QuizDocument = {
+        ...next,
+        updatedAt: new Date().toISOString(),
+      };
+      setEditingQuiz(updated);
+      setSaveQuizError(null);
 
-    const totalPoints = Number(
-      quizToSave.questions.reduce((sum, q) => sum + (Number(q.points) || 0), 0).toFixed(2)
-    );
-    const cleanTitle = (quizToSave.title || 'Untitled Quiz').trim().slice(0, 240) || 'Untitled Quiz';
-    const cleanQuiz: QuizDocument = {
-      ...quizToSave,
-      ownerId: user.uid,
-      title: cleanTitle,
-      description: (quizToSave.description || '').slice(0, 4000),
-      shortCode: quizToSave.shortCode.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32) || 'quiz01',
-      longSlug:
-        (quizToSave.longSlug || slugifyTitle(cleanTitle)).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 160) ||
-        quizToSave.id,
-      totalPoints,
-      updatedAt: new Date().toISOString(),
-    };
-
-    const saveLocallyOffline = () => {
-      const nextList = quizzesRef.current.some((q) => q.id === cleanQuiz.id)
-        ? quizzesRef.current.map((q) => (q.id === cleanQuiz.id ? cleanQuiz : q))
-        : [cleanQuiz, ...quizzesRef.current];
+      const quizCacheKey = `fq_quizzes_cache_${user.uid}`;
+      const nextList = quizzesRef.current.some((q) => q.id === updated.id)
+        ? quizzesRef.current.map((q) => (q.id === updated.id ? updated : q))
+        : [updated, ...quizzesRef.current];
       setQuizzes(nextList);
       writeLocalJson(quizCacheKey, nextList);
-      setEditingQuiz(cleanQuiz);
 
-      const queue = readLocalJson<PendingQuizOp[]>(pendingOpsKey, []).filter(
-        (op) => op.quizId !== cleanQuiz.id
-      );
-      queue.push({ quizId: cleanQuiz.id, type: 'upsert', quiz: cleanQuiz, updatedAt: Date.now() });
-      writeLocalJson(pendingOpsKey, queue);
-      setPendingOpsCount(queue.length);
-      showToast('Saved locally offline. It will sync to cloud once you are back online.');
-    };
-
-    if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      saveLocallyOffline();
-      setSavingQuiz(false);
-      return;
-    }
-
-    try {
-      const ref = doc(db, path, cleanQuiz.id);
-      const knownExisting = quizzes.some((q) => q.id === cleanQuiz.id);
-      let docExists = knownExisting;
-      if (!docExists) {
-        try {
-          const existingSnap = await getDoc(ref);
-          docExists = existingSnap.exists();
-        } catch {
-          docExists = false;
-        }
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        upsertQuizLocally(updated, true);
+        setSaveQuizStatus('offline');
+        return;
       }
 
-      if (docExists) {
-        await updateDoc(ref, {
-          title: cleanQuiz.title,
-          description: cleanQuiz.description,
-          shortCode: cleanQuiz.shortCode,
-          longSlug: cleanQuiz.longSlug,
-          status: cleanQuiz.status,
-          questions: cleanQuiz.questions.slice(0, 200),
-          config: cleanQuiz.config,
-          totalPoints: cleanQuiz.totalPoints,
-          updatedAt: serverTimestamp(),
-        });
-      } else {
-        await setDoc(ref, {
-          id: cleanQuiz.id,
-          ownerId: user.uid,
-          title: cleanQuiz.title,
-          description: cleanQuiz.description,
-          shortCode: cleanQuiz.shortCode,
-          longSlug: cleanQuiz.longSlug,
-          status: cleanQuiz.status,
-          questions: cleanQuiz.questions.slice(0, 200),
-          config: cleanQuiz.config,
-          totalPoints: cleanQuiz.totalPoints,
-          submissionCount: 0,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
+      setSaveQuizStatus('idle');
+      if (autoSaveTimerRef.current) {
+        clearTimeout(autoSaveTimerRef.current);
       }
-
-      // Sync persistent shortCode & longSlug in Firestore /quizLinks
-      await syncQuizLinksToFirestore(cleanQuiz);
-
-      const nextList = quizzesRef.current.some((q) => q.id === cleanQuiz.id)
-        ? quizzesRef.current.map((q) => (q.id === cleanQuiz.id ? cleanQuiz : q))
-        : [cleanQuiz, ...quizzesRef.current];
-      setQuizzes(nextList);
-      writeLocalJson(quizCacheKey, nextList);
-      setEditingQuiz(cleanQuiz);
-
-      const remainingQueue = readLocalJson<PendingQuizOp[]>(pendingOpsKey, []).filter(
-        (op) => op.quizId !== cleanQuiz.id
-      );
-      writeLocalJson(pendingOpsKey, remainingQueue);
-      setPendingOpsCount(remainingQueue.length);
-
-      showToast('Quiz saved and share link updated.');
-    } catch (err) {
-      if (isOfflineOrNetworkError(err)) {
-        saveLocallyOffline();
-      } else {
-        handleFirestoreError(err, OperationType.WRITE, `${path}/${quizToSave.id}`);
-      }
-    } finally {
-      setSavingQuiz(false);
-    }
-  };
+      autoSaveTimerRef.current = setTimeout(() => {
+        autoSaveTimerRef.current = null;
+        void handleSaveQuiz(updated, { silent: true }).catch(() => {});
+      }, 1500);
+    },
+    [user, upsertQuizLocally, handleSaveQuiz]
+  );
 
   const handleDeleteQuiz = async (quizId: string) => {
     const path = `quizzes/${quizId}`;
@@ -1177,28 +1371,33 @@ function FrostQuizApp() {
     createNew: boolean
   ) => {
     if (!user) return;
+    let targetQuiz: QuizDocument;
     if (createNew || !editingQuiz) {
       const base = buildStarterQuiz(user.uid, false);
       const totalPoints = Number(questions.reduce((s, q) => s + (Number(q.points) || 0), 0).toFixed(2));
-      setEditingQuiz({
+      targetQuiz = {
         ...base,
         title,
         description,
-        longSlug: `${slugifyTitle(title)}-${base.shortCode}`,
+        longSlug: sanitizeSlugId(`${slugifyTitle(title)}-${base.shortCode}`, `${base.id}-${base.shortCode}`, 160),
         questions,
         totalPoints,
-      });
+      };
     } else {
       const merged = [...editingQuiz.questions, ...questions];
       const totalPoints = Number(merged.reduce((s, q) => s + (Number(q.points) || 0), 0).toFixed(2));
-      setEditingQuiz({
+      targetQuiz = {
         ...editingQuiz,
         questions: merged,
         totalPoints,
-      });
+      };
     }
+    setSaveQuizError(null);
+    setEditingQuiz(targetQuiz);
+    upsertQuizLocally(targetQuiz, true);
     setActiveTab('builder');
-    showToast(`Imported ${questions.length} Frost AI questions into Quiz Builder.`);
+    showToast(`Imported ${questions.length} Frost AI questions and saved quiz.`);
+    void handleSaveQuiz(targetQuiz, { silent: true }).catch(() => {});
   };
 
   const handleProctorAction = async (
@@ -1342,6 +1541,13 @@ function FrostQuizApp() {
 
   const selectNavTab = (tabId: WorkspaceTab) => {
     setMobileNavOpen(false);
+    if (activeTab === 'builder' && tabId !== 'builder' && editingQuizRef.current) {
+      if (autoSaveTimerRef.current) {
+        clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+        void handleSaveQuiz(editingQuizRef.current, { silent: true }).catch(() => {});
+      }
+    }
     if (tabId === 'builder' && !editingQuiz) {
       handleCreateNewQuiz(false);
     } else {
@@ -1930,14 +2136,20 @@ function FrostQuizApp() {
           {activeTab === 'builder' && editingQuiz && (
             <QuizBuilderView
               quiz={editingQuiz}
-              onChange={setEditingQuiz}
-              onSave={handleSaveQuiz}
+              onChange={handleBuilderQuizChange}
+              onSave={(qz) => handleSaveQuiz(qz)}
               onOpenExamPreview={async (qz) => {
-                await handleSaveQuiz(qz);
+                try {
+                  await handleSaveQuiz(qz, { silent: true });
+                } catch {
+                  // Still allow preview of locally cached quiz
+                }
                 setPreviewExamQuiz(qz);
               }}
               onJumpToFrostAI={() => setActiveTab('frost_ai')}
               saving={savingQuiz}
+              saveStatus={saveQuizStatus}
+              saveError={saveQuizError}
             />
           )}
 

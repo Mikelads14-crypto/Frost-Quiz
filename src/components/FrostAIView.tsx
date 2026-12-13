@@ -389,12 +389,24 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
                 id: generateSafeId('opt'),
                 html: o.text || o.html || `Option ${idx + 1}`,
                 isCorrect: Boolean(o.isCorrect),
-                matchTarget: o.matchTarget,
-                categoryBucket: o.categoryBucket,
+                ...(o.matchTarget !== undefined ? { matchTarget: String(o.matchTarget) } : {}),
+                ...(o.categoryBucket !== undefined ? { categoryBucket: String(o.categoryBucket) } : {}),
                 orderIndex: idx,
                 points: o.isCorrect ? Number(raw.points) || genPoints : 0,
               }))
             : base.options;
+
+        const acceptedAnswers =
+          Array.isArray(raw.acceptedAnswers) && raw.acceptedAnswers.length > 0
+            ? raw.acceptedAnswers
+            : base.acceptedAnswers;
+        const numericAnswer =
+          typeof raw.numericAnswer === 'number' && Number.isFinite(raw.numericAnswer)
+            ? raw.numericAnswer
+            : base.numericAnswer;
+        const unitExpected = raw.unitExpected || base.unitExpected;
+        const codeLanguage = raw.codeLanguage || base.codeLanguage;
+        const starterCode = raw.starterCode || base.starterCode;
 
         return {
           ...base,
@@ -403,14 +415,11 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
           points: Number(raw.points) || genPoints,
           difficulty: ['easy', 'medium', 'hard'].includes(raw.difficulty) ? raw.difficulty : 'medium',
           options: mappedOptions,
-          acceptedAnswers:
-            Array.isArray(raw.acceptedAnswers) && raw.acceptedAnswers.length > 0
-              ? raw.acceptedAnswers
-              : base.acceptedAnswers,
-          numericAnswer: typeof raw.numericAnswer === 'number' ? raw.numericAnswer : base.numericAnswer,
-          unitExpected: raw.unitExpected || base.unitExpected,
-          codeLanguage: raw.codeLanguage || base.codeLanguage,
-          starterCode: raw.starterCode || base.starterCode,
+          ...(acceptedAnswers !== undefined ? { acceptedAnswers } : {}),
+          ...(numericAnswer !== undefined ? { numericAnswer } : {}),
+          ...(unitExpected !== undefined ? { unitExpected } : {}),
+          ...(codeLanguage !== undefined ? { codeLanguage } : {}),
+          ...(starterCode !== undefined ? { starterCode } : {}),
         };
       });
 

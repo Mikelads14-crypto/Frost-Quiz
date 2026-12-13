@@ -18,7 +18,7 @@ import {
 import { doc, onSnapshot, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import { auth, db } from '../firebase';
 import { QuestionInteractive } from './QuestionInteractive';
-import { generateSafeId, sanitizeRichHtml, stripHtmlToText } from '../utils/sanitize';
+import { generateSafeId, sanitizeForFirestore, sanitizeRichHtml, stripHtmlToText } from '../utils/sanitize';
 import { checkActiveInternet, useOnlineStatus } from '../hooks/useOnlineStatus';
 import {
   Clock,
@@ -498,18 +498,20 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
             candidateName: submission.candidateName.slice(0, 160),
             candidateEmail: submission.candidateEmail.slice(0, 200),
             ...(submission.submittedByUid ? { submittedByUid: submission.submittedByUid } : {}),
-            answers: submission.answers || {},
-            grades: submission.grades || {},
-            score: Number(submission.score) || 0,
-            maxScore: Number(submission.maxScore) || 0,
-            percentage: Math.min(100, Math.max(0, Number(submission.percentage) || 0)),
+            answers: sanitizeForFirestore(submission.answers || {}),
+            grades: sanitizeForFirestore(submission.grades || {}),
+            score: Number.isFinite(Number(submission.score)) ? Number(submission.score) : 0,
+            maxScore: Number.isFinite(Number(submission.maxScore)) ? Math.max(0, Number(submission.maxScore)) : 0,
+            percentage: Number.isFinite(Number(submission.percentage))
+              ? Math.min(100, Math.max(0, Number(submission.percentage)))
+              : 0,
             passed: Boolean(submission.passed),
             gradingStatus: submission.gradingStatus || 'auto_graded',
             proctorWarningsCount: Math.max(0, Math.floor(Number(submission.proctorWarningsCount) || 0)),
-            proctorWarnings: (submission.proctorWarnings || []).slice(0, 150),
-            visitedSites: (submission.visitedSites || []).slice(0, 100),
-            audioTranscripts: (submission.audioTranscripts || []).slice(0, 150),
-            evidenceUrls: (submission.evidenceUrls || []).slice(0, 12),
+            proctorWarnings: sanitizeForFirestore((submission.proctorWarnings || []).slice(0, 150)),
+            visitedSites: sanitizeForFirestore((submission.visitedSites || []).slice(0, 100)),
+            audioTranscripts: sanitizeForFirestore((submission.audioTranscripts || []).slice(0, 150)),
+            evidenceUrls: sanitizeForFirestore((submission.evidenceUrls || []).slice(0, 12)),
             timeSpentSeconds: Math.max(0, Math.floor(Number(submission.timeSpentSeconds) || 0)),
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
@@ -589,7 +591,7 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
         message,
         severity,
         timestamp: new Date().toISOString(),
-        evidenceId,
+        ...(evidenceId ? { evidenceId } : {}),
       };
 
       const nextWarnings = [evt, ...warningsRef.current].slice(0, 50);

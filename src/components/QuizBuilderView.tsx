@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   QuestionCategory,
   QuestionTypeId,
@@ -33,15 +33,18 @@ import {
   Upload,
   X,
   WifiOff,
+  AlertTriangle,
 } from 'lucide-react';
 
 interface QuizBuilderViewProps {
   quiz: QuizDocument;
   onChange: (next: QuizDocument) => void;
   onSave: (quizToSave: QuizDocument) => Promise<void>;
-  onOpenExamPreview: (quiz: QuizDocument) => void;
+  onOpenExamPreview: (quiz: QuizDocument) => Promise<void> | void;
   onJumpToFrostAI: () => void;
   saving: boolean;
+  saveStatus?: 'idle' | 'saving' | 'saved' | 'offline' | 'error';
+  saveError?: string | null;
 }
 
 export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
@@ -51,6 +54,8 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
   onOpenExamPreview,
   onJumpToFrostAI,
   saving,
+  saveStatus = 'idle',
+  saveError = null,
 }) => {
   const isOnline = useOnlineStatus();
   const [activeTab, setActiveTab] = useState<'questions' | 'configs' | 'share'>('questions');
@@ -59,6 +64,16 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
   const [typeCategoryFilter, setTypeCategoryFilter] = useState<QuestionCategory | 'all'>('all');
   const [typeSearch, setTypeSearch] = useState('');
   const [copiedLink, setCopiedLink] = useState(false);
+
+  useEffect(() => {
+    if (quiz.questions.length === 0) {
+      if (selectedQuestionId) setSelectedQuestionId('');
+      return;
+    }
+    if (!quiz.questions.some((q) => q.id === selectedQuestionId)) {
+      setSelectedQuestionId(quiz.questions[0].id);
+    }
+  }, [quiz.id, quiz.questions, selectedQuestionId]);
 
   const selectedQuestion = useMemo(
     () => quiz.questions.find((q) => q.id === selectedQuestionId) || quiz.questions[0] || null,
@@ -205,13 +220,36 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
                 {quiz.config.proctoringEnabled ? 'Live Proctoring On' : 'Proctoring Off (Click to Enable)'}
               </button>
               <span aria-hidden="true">&middot;</span>
-              <span>Status: {quiz.status === 'published' ? 'Published' : 'Draft'}</span>
-              {!isOnline && (
+              <span>Status: {quiz.status === 'published' ? 'Published' : quiz.status === 'archived' ? 'Archived' : 'Draft'}</span>
+              {!isOnline ? (
                 <>
                   <span aria-hidden="true">&middot;</span>
                   <span className="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400 font-medium">
                     <WifiOff className="w-3 h-3" />
-                    Offline · Saves Locally
+                    Offline · Saved Locally
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span aria-hidden="true">&middot;</span>
+                  <span
+                    className={`font-medium ${
+                      saveStatus === 'error'
+                        ? 'text-red-600 dark:text-red-400'
+                        : saveStatus === 'saved'
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    {saving || saveStatus === 'saving'
+                      ? 'Saving to cloud...'
+                      : saveStatus === 'saved'
+                      ? 'Saved to cloud'
+                      : saveStatus === 'offline'
+                      ? 'Saved locally'
+                      : saveStatus === 'error'
+                      ? 'Cloud save failed (kept locally)'
+                      : 'Auto-saving draft...'}
                   </span>
                 </>
               )}
@@ -248,7 +286,13 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
 
             <button
               type="button"
-              onClick={() => onOpenExamPreview(quiz)}
+              onClick={async () => {
+                try {
+                  await onOpenExamPreview(quiz);
+                } catch {
+                  // Handled in workspace save handler
+                }
+              }}
               className="fq-frost-soft inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-white/80 dark:hover:bg-slate-800/70 rounded-xl transition-colors whitespace-nowrap shrink-0"
             >
               <ExternalLink className="w-3.5 h-3.5" />
@@ -258,7 +302,13 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
             <button
               type="button"
               disabled={saving}
-              onClick={() => onSave(quiz)}
+              onClick={async () => {
+                try {
+                  await onSave(quiz);
+                } catch {
+                  // Error toast and status banner handled by parent
+                }
+              }}
               className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-sky-600 hover:bg-sky-700 rounded-xl transition-colors disabled:opacity-50 whitespace-nowrap shrink-0 shadow-sm shadow-sky-600/20"
             >
               <Save className="w-3.5 h-3.5" />
@@ -266,6 +316,13 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
             </button>
           </div>
         </div>
+
+        {saveError && (
+          <div className="flex items-start gap-2.5 px-3.5 py-2.5 text-xs text-red-700 dark:text-red-300 bg-red-50/90 dark:bg-red-950/45 border border-red-200/80 dark:border-red-900/70 rounded-xl">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>{saveError}</span>
+          </div>
+        )}
 
         {/* Sub-Navigation Tabs */}
         <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-200/60 dark:border-slate-800/70">

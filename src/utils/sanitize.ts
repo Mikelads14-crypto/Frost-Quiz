@@ -126,3 +126,81 @@ export function slugifyTitle(title: string): string {
     .slice(0, 60);
   return cleaned || 'frostquiz-assessment';
 }
+
+export function sanitizeSlugId(raw: string | undefined | null, fallback: string, maxLen = 160): string {
+  const cleaned = String(raw || '')
+    .replace(/[^a-zA-Z0-9_-]/g, '')
+    .slice(0, maxLen);
+  if (cleaned.length >= 1) return cleaned;
+  const fb = String(fallback || 'quiz')
+    .replace(/[^a-zA-Z0-9_-]/g, '')
+    .slice(0, maxLen);
+  return fb || 'quiz';
+}
+
+export function sanitizeForFirestore<T>(value: T, insideArray = false): T {
+  if (value === null || typeof value === 'boolean' || typeof value === 'string') {
+    return value;
+  }
+  if (typeof value === 'number') {
+    return (Number.isFinite(value) ? value : 0) as unknown as T;
+  }
+  if (value instanceof Date) {
+    return value.toISOString() as unknown as T;
+  }
+  if (Array.isArray(value)) {
+    const cleanedItems = value
+      .filter((item) => item !== undefined && typeof item !== 'function' && typeof item !== 'symbol')
+      .map((item) => sanitizeForFirestore(item, true));
+    if (insideArray) {
+      return { __fqNestedArray: cleanedItems } as unknown as T;
+    }
+    return cleanedItems as unknown as T;
+  }
+  if (typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (v === undefined || typeof v === 'function' || typeof v === 'symbol') continue;
+      out[k] = sanitizeForFirestore(v, false);
+    }
+    return out as T;
+  }
+  return null as unknown as T;
+}
+
+export function restoreFromFirestore<T>(value: T): T {
+  if (value === null || value === undefined || typeof value !== 'object') {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => restoreFromFirestore(item)) as unknown as T;
+  }
+  const obj = value as Record<string, unknown>;
+  if (
+    Object.keys(obj).length === 1 &&
+    Array.isArray(obj.__fqNestedArray)
+  ) {
+    return obj.__fqNestedArray.map((item) => restoreFromFirestore(item)) as unknown as T;
+  }
+  // Leave Firestore Timestamp instances intact (they expose toDate)
+  if (typeof (obj as { toDate?: unknown }).toDate === 'function') {
+    return value;
+  }
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    out[k] = restoreFromFirestore(v);
+  }
+  return out as T;
+}
+
+export function estimateJsonByteSize(value: unknown): number {
+  try {
+    const json = JSON.stringify(value);
+    if (typeof TextEncoder !== 'undefined') {
+      return new TextEncoder().encode(json).length;
+    }
+    return json.length * 2;
+  } catch {
+    return 0;
+  }
+}
