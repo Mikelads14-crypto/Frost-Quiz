@@ -56,21 +56,21 @@ const FROST_MODEL_CARDS: {
     id: 'glace-1.0',
     name: 'Glace 1.0',
     summary: 'Daily tasks, study help & image creation',
-    capabilities: 'Daily tasks · Image creation (25/day) · Quiz generation',
+    capabilities: 'Daily tasks · Image creation (50/day) · Quiz generation',
     canCreateImages: true,
   },
   {
     id: 'sub-zero-0.5',
     name: 'Sub Zero 0.5',
-    summary: 'Ultra-fast daily tasks & quick extraction',
-    capabilities: 'Daily tasks · Text & Image to Questions · Text only',
-    canCreateImages: false,
+    summary: 'Ultra-fast daily tasks, extraction & image creation',
+    capabilities: 'Ultra-fast chat · Image creation (50/day) · Quiz extraction',
+    canCreateImages: true,
   },
   {
     id: 'frost-1.5',
     name: 'Frost 1.5',
-    summary: 'Deep reasoning, quiz design & image creation',
-    capabilities: 'Advanced tasks · Image creation (12/day limit) · Rubric AI',
+    summary: 'Flagship reasoning, quiz design & image creation',
+    capabilities: 'Deep reasoning · Image creation (50/day) · Rubric AI',
     canCreateImages: true,
   },
 ];
@@ -79,9 +79,9 @@ const DEFAULT_FROST_USAGE: Record<
   string,
   { usedToday: number; dailyLimit: number; canGenerateImages: boolean; unlimited?: boolean }
 > = {
-  'glace-1.0': { usedToday: 0, dailyLimit: 25, canGenerateImages: true, unlimited: false },
-  'sub-zero-0.5': { usedToday: 0, dailyLimit: 0, canGenerateImages: false, unlimited: false },
-  'frost-1.5': { usedToday: 0, dailyLimit: 12, canGenerateImages: true, unlimited: false },
+  'glace-1.0': { usedToday: 0, dailyLimit: 50, canGenerateImages: true, unlimited: false },
+  'sub-zero-0.5': { usedToday: 0, dailyLimit: 50, canGenerateImages: true, unlimited: false },
+  'frost-1.5': { usedToday: 0, dailyLimit: 50, canGenerateImages: true, unlimited: false },
 };
 
 async function getAuthHeaders(): Promise<Record<string, string>> {

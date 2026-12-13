@@ -145,6 +145,7 @@ const FROST_MODELS: Record<
 
 // In-memory runtime stores (bounded for efficiency)
 const imageUsageCounter = new Map<string, { date: string; count: number }>();
+let rasterUnavailableUntil = 0;
 
 function getDailyImageUsage(userKey: string, modelId: string) {
   const today = new Date().toISOString().slice(0, 10);
@@ -587,9 +588,9 @@ async function startServer() {
           unlimited: isUnlimited,
         },
         'sub-zero-0.5': {
-          usedToday: isUnlimited ? getDailyImageUsage(userKey, 'sub-zero-0.5') : 0,
-          dailyLimit: isUnlimited ? -1 : 0,
-          canGenerateImages: isUnlimited,
+          usedToday: getDailyImageUsage(userKey, 'sub-zero-0.5'),
+          dailyLimit: isUnlimited ? -1 : FROST_MODELS['sub-zero-0.5'].dailyImageLimit,
+          canGenerateImages: FROST_MODELS['sub-zero-0.5'].canGenerateImages,
           unlimited: isUnlimited,
         },
         'frost-1.5': {
@@ -640,34 +641,38 @@ async function startServer() {
         let generatedImage = '';
         let caption = '';
 
-        // 1. Try raster generation via gemini-3.1-flash-lite-image if billing key is enabled (with 4.5s race)
-        try {
-          const imgPromise = ai.models.generateContent({
-            model: 'gemini-3.1-flash-lite-image',
-            contents: {
-              parts: [{ text: prompt || 'A detailed illustration' }],
-            },
-            config: {
-              imageConfig: {
-                aspectRatio: '1:1',
+        // 1. Try raster generation via gemini-3.1-flash-lite-image if billing key is enabled (with 3.5s race)
+        if (Date.now() > rasterUnavailableUntil) {
+          try {
+            const imgPromise = ai.models.generateContent({
+              model: 'gemini-3.1-flash-lite-image',
+              contents: {
+                parts: [{ text: prompt || 'A detailed illustration' }],
               },
-            },
-          });
-          const imgTimeout = new Promise<null>((r) => setTimeout(() => r(null), 4500));
-          const imgResp: any = await Promise.race([imgPromise, imgTimeout]);
-          if (imgResp) {
-            for (const part of imgResp.candidates?.[0]?.content?.parts ?? []) {
-              if (part.thought) continue;
-              if (part.inlineData?.data) {
-                const mime = part.inlineData.mimeType || 'image/png';
-                generatedImage = `data:${mime};base64,${part.inlineData.data}`;
-                caption = `Created visual artwork using **${modelSpec.name}** (Image Engine).`;
-                break;
+              config: {
+                imageConfig: {
+                  aspectRatio: '1:1',
+                },
+              },
+            });
+            const imgTimeout = new Promise<null>((r) => setTimeout(() => r(null), 3500));
+            const imgResp: any = await Promise.race([imgPromise, imgTimeout]);
+            if (imgResp) {
+              for (const part of imgResp.candidates?.[0]?.content?.parts ?? []) {
+                if (part.thought) continue;
+                if (part.inlineData?.data) {
+                  const mime = part.inlineData.mimeType || 'image/png';
+                  generatedImage = `data:${mime};base64,${part.inlineData.data}`;
+                  caption = `Created visual artwork using **${modelSpec.name}** (Image Engine).`;
+                  break;
+                }
               }
             }
+          } catch (rasterErr: any) {
+            if (/429|RESOURCE_EXHAUSTED|limit:\s*0/i.test(String(rasterErr?.message || ''))) {
+              rasterUnavailableUntil = Date.now() + 5 * 60_000;
+            }
           }
-        } catch {
-          // Standard on free-tier keys where gemini-3.1-flash-lite-image has 0 quota; seamlessly proceed to vector illustration
         }
 
         // 2. High-speed vector SVG illustration using gemini-3.5-flash-lite
@@ -822,58 +827,89 @@ Rules for each question object:
         text: `${instruction}\n\nUser Prompt: ${prompt || 'Create a comprehensive assessment.'}\n\nSource Material / Notes:\n${sourceText || '(Use prompt and/or attached images)'}`,
       });
 
-      const response = await generateWithFallback(ai, modelSpec.geminiModel, {
-        contents: { parts },
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              title: { type: Type.STRING },
-              description: { type: Type.STRING },
-              questions: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    type: { type: Type.STRING },
-                    promptHtml: { type: Type.STRING },
-                    correctionHtml: { type: Type.STRING },
-                    points: { type: Type.NUMBER },
-                    difficulty: { type: Type.STRING },
-                    options: {
-                      type: Type.ARRAY,
-                      items: {
-                        type: Type.OBJECT,
-                        properties: {
-                          text: { type: Type.STRING },
-                          isCorrect: { type: Type.BOOLEAN },
-                          matchTarget: { type: Type.STRING },
-                          categoryBucket: { type: Type.STRING },
-                        },
-                      },
+      const quizSchema = {
+        type: Type.OBJECT,
+        required: ['title', 'description', 'questions'],
+        properties: {
+          title: { type: Type.STRING },
+          description: { type: Type.STRING },
+          questions: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              required: ['type', 'promptHtml', 'points', 'difficulty'],
+              properties: {
+                type: { type: Type.STRING },
+                promptHtml: { type: Type.STRING },
+                correctionHtml: { type: Type.STRING },
+                points: { type: Type.NUMBER },
+                difficulty: { type: Type.STRING },
+                options: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    required: ['text', 'isCorrect'],
+                    properties: {
+                      text: { type: Type.STRING },
+                      isCorrect: { type: Type.BOOLEAN },
+                      matchTarget: { type: Type.STRING },
+                      categoryBucket: { type: Type.STRING },
                     },
-                    acceptedAnswers: {
-                      type: Type.ARRAY,
-                      items: { type: Type.STRING },
-                    },
-                    numericAnswer: { type: Type.NUMBER },
-                    unitExpected: { type: Type.STRING },
-                    codeLanguage: { type: Type.STRING },
-                    starterCode: { type: Type.STRING },
                   },
                 },
+                acceptedAnswers: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                },
+                numericAnswer: { type: Type.NUMBER },
+                unitExpected: { type: Type.STRING },
+                codeLanguage: { type: Type.STRING },
+                starterCode: { type: Type.STRING },
               },
             },
           },
         },
-      });
+      };
 
-      const parsed = parseJsonSafe(response.text || '{}');
+      const response = await generateWithFallback(
+        ai,
+        modelSpec.geminiModel,
+        {
+          contents: { parts },
+          config: {
+            responseMimeType: 'application/json',
+            responseSchema: quizSchema,
+          },
+        },
+        10000
+      );
+
+      let parsed = parseJsonSafe(response.text || '{}');
+      if (!Array.isArray(parsed.questions) || parsed.questions.length === 0) {
+        const retryResp = await generateWithFallback(
+          ai,
+          'gemini-3.5-flash-lite',
+          {
+            contents: { parts },
+            config: {
+              responseMimeType: 'application/json',
+              responseSchema: quizSchema,
+            },
+          },
+          10000
+        );
+        parsed = parseJsonSafe(retryResp.text || '{}');
+      }
+
+      const normalizedQuestions = (Array.isArray(parsed.questions) ? parsed.questions : []).map((q: any) => ({
+        ...q,
+        type: typeof q?.type === 'string' ? q.type.replace(/-/g, '_') : 'multiple_choice',
+      }));
+
       res.json({
         title: parsed.title || 'Frost AI Generated Assessment',
         description: parsed.description || 'Generated automatically by Frost AI.',
-        questions: Array.isArray(parsed.questions) ? parsed.questions : [],
+        questions: normalizedQuestions,
         modelId,
       });
     } catch (err: any) {
@@ -913,6 +949,7 @@ Return JSON with: earnedPoints (number between 0 and ${maxPoints}), feedback (co
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,
+            required: ['earnedPoints', 'feedback'],
             properties: {
               earnedPoints: { type: Type.NUMBER },
               feedback: { type: Type.STRING },
