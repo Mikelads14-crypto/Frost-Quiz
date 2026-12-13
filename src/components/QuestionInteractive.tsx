@@ -47,11 +47,9 @@ export const QuestionInteractive: React.FC<QuestionInteractiveProps> = ({
       case 'horizontal':
         return 'flex flex-wrap gap-3';
       case 'grid_2':
-        return 'grid grid-cols-1 sm:grid-cols-2 gap-3';
       case 'grid_3':
-        return 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3';
       case 'grid_4':
-        return 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3';
+      case 'vertical':
       default:
         return 'flex flex-col gap-2.5';
     }
@@ -258,7 +256,7 @@ export const QuestionInteractive: React.FC<QuestionInteractiveProps> = ({
   // Image Choice
   if (question.type === 'image_choice') {
     return (
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4" style={choiceStyleVars}>
+      <div className="flex flex-col gap-3 max-w-2xl" style={choiceStyleVars}>
         {options.map((opt) => {
           const checked = value === opt.id;
           return (
@@ -269,27 +267,28 @@ export const QuestionInteractive: React.FC<QuestionInteractiveProps> = ({
               onClick={() => onChange(opt.id)}
               style={{
                 borderColor: checked ? choiceColor : undefined,
+                backgroundColor: checked ? `${choiceColor}0d` : undefined,
               }}
-              className="text-left rounded-lg border-2 border-slate-200 dark:border-slate-700 overflow-hidden bg-white dark:bg-slate-900 transition-colors"
+              className="text-left rounded-lg border-2 border-slate-200 dark:border-slate-700 overflow-hidden bg-white dark:bg-slate-900 transition-colors flex flex-col sm:flex-row items-stretch"
             >
               {opt.imageUrl ? (
                 <img
                   src={opt.imageUrl}
                   alt="Option visual"
                   referrerPolicy="no-referrer"
-                  className="w-full h-36 object-cover bg-slate-100 dark:bg-slate-800"
+                  className="w-full sm:w-44 h-36 sm:h-auto object-cover bg-slate-100 dark:bg-slate-800 shrink-0"
                 />
               ) : (
-                <div className="w-full h-28 bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-xs text-slate-400">
+                <div className="w-full sm:w-44 h-24 sm:h-auto bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-xs text-slate-400 shrink-0">
                   Visual Choice
                 </div>
               )}
-              <div className="p-3 flex items-center gap-2.5">
+              <div className="p-3.5 flex items-center gap-3 flex-1">
                 <input
                   type="radio"
                   readOnly
                   checked={checked}
-                  className="fq-radio pointer-events-none"
+                  className="fq-radio pointer-events-none mt-0.5"
                 />
                 <div
                   className="fq-rich-content text-sm flex-1"
@@ -307,7 +306,7 @@ export const QuestionInteractive: React.FC<QuestionInteractiveProps> = ({
   if (question.type === 'nps_scale') {
     return (
       <div className="space-y-2">
-        <div className="grid grid-cols-6 sm:grid-cols-11 gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           {Array.from({ length: 11 }, (_, n) => {
             const active = Number(value) === n && value !== '' && value !== undefined;
             return (
@@ -320,7 +319,7 @@ export const QuestionInteractive: React.FC<QuestionInteractiveProps> = ({
                   backgroundColor: active ? choiceColor : undefined,
                   borderColor: active ? choiceColor : undefined,
                 }}
-                className={`min-h-[40px] py-2 text-sm font-mono tabular-nums font-medium rounded-lg border transition-colors ${
+                className={`flex-1 min-w-[36px] min-h-[40px] py-2 px-1 text-sm font-mono tabular-nums font-medium rounded-lg border transition-colors ${
                   active
                     ? 'text-white'
                     : 'border-slate-200 dark:border-slate-700 hover:border-slate-400'
@@ -522,17 +521,17 @@ export const QuestionInteractive: React.FC<QuestionInteractiveProps> = ({
         {options.map((opt) => (
           <div
             key={opt.id}
-            className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center p-3 rounded-lg border border-slate-200 dark:border-slate-700"
+            className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 rounded-lg border border-slate-200 dark:border-slate-700"
           >
             <div
-              className="fq-rich-content text-sm font-medium"
+              className="fq-rich-content text-sm font-medium flex-1"
               dangerouslySetInnerHTML={{ __html: sanitizeRichHtml(opt.html) }}
             />
             <select
               disabled={disabled}
               value={mapping[opt.id] || ''}
               onChange={(e) => onChange({ ...mapping, [opt.id]: e.target.value })}
-              className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+              className="w-full sm:w-64 px-3 py-2 text-sm bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
             >
               <option value="">Select match...</option>
               {targets.map((t, i) => (
@@ -926,9 +925,9 @@ export const QuestionInteractive: React.FC<QuestionInteractiveProps> = ({
             </div>
           ))}
         </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-w-xl">
+        <div className="flex flex-col gap-2.5 max-w-xl">
           {pins.map((pin, idx) => (
-            <div key={pin.id} className="flex items-center gap-2">
+            <div key={pin.id} className="flex items-center gap-2.5">
               <span className="w-6 h-6 rounded-full bg-slate-200 dark:bg-slate-800 text-xs font-mono font-semibold flex items-center justify-center shrink-0">
                 {idx + 1}
               </span>
