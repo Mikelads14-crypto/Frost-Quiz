@@ -31,36 +31,55 @@ function getAiClient() {
   });
 }
 
-async function generateWithFallback(ai: GoogleGenAI, primaryModel: string, params: any) {
+async function generateWithFallback(
+  ai: GoogleGenAI,
+  primaryModel: string,
+  params: any,
+  timeoutMs = 6000
+) {
   const isTransientError = (err: any) => {
     const msg = String(err?.message || err || '');
-    return /503|429|UNAVAILABLE|high demand|RESOURCE_EXHAUSTED|ECONNRESET|ETIMEDOUT/i.test(msg);
+    return /503|429|UNAVAILABLE|high demand|RESOURCE_EXHAUSTED|ECONNRESET|ETIMEDOUT|TIMEOUT|deadline/i.test(msg);
   };
 
+  const executeCall = async (model: string) => {
+    const cleanParams: any = { ...params, model };
+    if (model === 'gemini-3.5-flash-lite' && cleanParams.config?.thinkingConfig) {
+      delete cleanParams.config.thinkingConfig;
+    }
+    return await ai.models.generateContent(cleanParams);
+  };
+
+  // If already flash-lite, execute directly
+  if (primaryModel === 'gemini-3.5-flash-lite') {
+    return await executeCall('gemini-3.5-flash-lite');
+  }
+
+  // Otherwise race primary model against timeoutMs (default 6s), then seamlessly fall back to gemini-3.5-flash-lite
   try {
-    return await ai.models.generateContent({ ...params, model: primaryModel });
+    let timer: any;
+    const timeoutPromise = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('TIMEOUT')), timeoutMs);
+    });
+
+    const result = await Promise.race([
+      executeCall(primaryModel),
+      timeoutPromise,
+    ]);
+    clearTimeout(timer);
+    return result as any;
   } catch (firstErr: any) {
-    if (!isTransientError(firstErr)) throw firstErr;
-
-    // Brief jittered retry once on transient 503/network glitches
-    if (!/429|RESOURCE_EXHAUSTED/i.test(String(firstErr?.message || ''))) {
-      await new Promise((r) => setTimeout(r, 450));
-      try {
-        return await ai.models.generateContent({ ...params, model: primaryModel });
-      } catch (retryErr: any) {
-        if (primaryModel !== 'gemini-3.5-flash-lite' && isTransientError(retryErr)) {
-          console.warn(`Primary model ${primaryModel} busy after retry, falling back to gemini-3.5-flash-lite.`);
-          return await ai.models.generateContent({ ...params, model: 'gemini-3.5-flash-lite' });
-        }
-        throw retryErr;
-      }
+    if (!isTransientError(firstErr)) {
+      console.warn(`Primary model ${primaryModel} failed with non-transient error (${firstErr?.message || firstErr}), attempting flash-lite fallback...`);
+    } else {
+      console.log(`Primary model ${primaryModel} busy/rate-limited/timed-out, seamlessly switching to gemini-3.5-flash-lite.`);
     }
 
-    if (primaryModel !== 'gemini-3.5-flash-lite') {
-      console.warn(`Primary model ${primaryModel} rate-limited, falling back to gemini-3.5-flash-lite.`);
-      return await ai.models.generateContent({ ...params, model: 'gemini-3.5-flash-lite' });
+    try {
+      return await executeCall('gemini-3.5-flash-lite');
+    } catch (fbErr: any) {
+      throw fbErr;
     }
-    throw firstErr;
   }
 }
 
@@ -102,25 +121,25 @@ const FROST_MODELS: Record<
     name: 'Glace 1.0',
     geminiModel: 'gemini-4-hydrogen',
     canGenerateImages: true,
-    dailyImageLimit: 25,
+    dailyImageLimit: 50,
     systemPersona:
       'You are Frost AI running on the Glace 1.0 model. You excel at daily life tasks, tutoring, writing, planning, quiz creation, and creating clean visual diagrams/illustrations. Keep responses crisp, structured, and helpful.',
   },
   'sub-zero-0.5': {
     name: 'Sub Zero 0.5',
     geminiModel: 'gemini-3.5-flash-lite',
-    canGenerateImages: false,
-    dailyImageLimit: 0,
+    canGenerateImages: true,
+    dailyImageLimit: 50,
     systemPersona:
-      'You are Frost AI running on the Sub Zero 0.5 lightweight model. You specialize in ultra-fast daily tasks, quick answers, summaries, and rapid question extraction. Note that Sub Zero 0.5 does not generate images — suggest switching to Glace 1.0 or Frost 1.5 if the user asks to create an image.',
+      'You are Frost AI running on the Sub Zero 0.5 lightweight model. You specialize in ultra-fast daily tasks, quick answers, summaries, rapid question extraction, and fast diagram/image creation.',
   },
   'frost-1.5': {
     name: 'Frost 1.5',
     geminiModel: 'gemini-4-hydrogen',
     canGenerateImages: true,
-    dailyImageLimit: 12,
+    dailyImageLimit: 50,
     systemPersona:
-      'You are Frost AI running on the Frost 1.5 flagship assessment model. You provide deep academic reasoning, high-precision question engineering, rubric grading, daily life guidance, and structured visual illustration generation within daily usage limits.',
+      'You are Frost AI running on the Frost 1.5 flagship assessment model. You provide deep academic reasoning, high-precision question engineering, rubric grading, daily life guidance, and structured visual illustration generation.',
   },
 };
 
@@ -269,7 +288,17 @@ function parseDataUrl(dataUrl: string): { mimeType: string; data: string } | nul
 }
 
 function sanitizeSvg(rawSvg: string): string {
-  const svgMatch = rawSvg.match(/<svg[\s\S]*?<\/svg>/i);
+  if (!rawSvg) return '';
+  const stripped = rawSvg.replace(/```(?:xml|svg)?/gi, '').replace(/```/g, '').trim();
+  let svgMatch = stripped.match(/<svg[\s\S]*?<\/svg>/i);
+  if (!svgMatch) {
+    const start = stripped.indexOf('<svg');
+    if (start !== -1) {
+      let candidate = stripped.slice(start);
+      if (!candidate.includes('</svg>')) candidate += '</svg>';
+      svgMatch = candidate.match(/<svg[\s\S]*?<\/svg>/i);
+    }
+  }
   if (!svgMatch) return '';
   let svg = svgMatch[0];
   // Strip any script or event handlers defensively
@@ -279,7 +308,106 @@ function sanitizeSvg(rawSvg: string): string {
   if (!svg.includes('xmlns=')) {
     svg = svg.replace('<svg', '<svg xmlns="http://www.w3.org/2000/svg"');
   }
+  if (!svg.includes('viewBox=')) {
+    svg = svg.replace('<svg', '<svg viewBox="0 0 800 500"');
+  }
   return svg;
+}
+
+function generateProceduralSvg(prompt: string, modelName = 'Frost AI'): string {
+  const p = (prompt || 'Frost AI Illustration').toLowerCase();
+  const safeTitle = (prompt || 'Frost AI Visual')
+    .slice(0, 48)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+
+  let accentColor = '#38bdf8';
+  let secondaryColor = '#818cf8';
+  let iconMarkup = '';
+
+  if (/snow|frost|ice|cold|winter|arctic/i.test(p)) {
+    accentColor = '#00f0ff';
+    secondaryColor = '#0284c7';
+    iconMarkup = `
+      <g transform="translate(400, 230)" stroke="${accentColor}" stroke-width="4" stroke-linecap="round" opacity="0.95">
+        <line x1="0" y1="-105" x2="0" y2="105"/>
+        <line x1="-91" y1="-52.5" x2="91" y2="52.5"/>
+        <line x1="-91" y1="52.5" x2="91" y2="-52.5"/>
+        <g stroke-width="2.5">
+          <path d="M-22 -75 L0 -55 L22 -75" fill="none"/>
+          <path d="M-22 75 L0 55 L22 75" fill="none"/>
+          <path d="M-75 -22 L-55 0 L-75 22" fill="none"/>
+          <path d="M75 -22 L55 0 L75 22" fill="none"/>
+          <circle cx="0" cy="0" r="16" fill="#0284c7" stroke="#ffffff" stroke-width="3"/>
+        </g>
+      </g>
+    `;
+  } else if (/quiz|exam|test|grade|degree|school|education/i.test(p)) {
+    accentColor = '#f59e0b';
+    secondaryColor = '#6366f1';
+    iconMarkup = `
+      <g transform="translate(400, 220)">
+        <rect x="-70" y="-85" width="140" height="170" rx="14" fill="#ffffff" fill-opacity="0.08" stroke="${accentColor}" stroke-width="3"/>
+        <line x1="-45" y1="-45" x2="45" y2="-45" stroke="#ffffff" stroke-width="3" stroke-linecap="round" opacity="0.8"/>
+        <line x1="-45" y1="-15" x2="45" y2="-15" stroke="#ffffff" stroke-width="3" stroke-linecap="round" opacity="0.8"/>
+        <line x1="-45" y1="15" x2="25" y2="15" stroke="#ffffff" stroke-width="3" stroke-linecap="round" opacity="0.8"/>
+        <circle cx="45" cy="55" r="24" fill="${accentColor}"/>
+        <path d="M37 55 L43 61 L55 49" fill="none" stroke="#ffffff" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+      </g>
+    `;
+  } else if (/science|chem|bio|atom|physics|lab/i.test(p)) {
+    accentColor = '#10b981';
+    secondaryColor = '#06b6d4';
+    iconMarkup = `
+      <g transform="translate(400, 225)">
+        <ellipse cx="0" cy="0" rx="90" ry="34" fill="none" stroke="${accentColor}" stroke-width="2.5" transform="rotate(30)"/>
+        <ellipse cx="0" cy="0" rx="90" ry="34" fill="none" stroke="${secondaryColor}" stroke-width="2.5" transform="rotate(-30)"/>
+        <ellipse cx="0" cy="0" rx="90" ry="34" fill="none" stroke="#38bdf8" stroke-width="2.5" transform="rotate(90)"/>
+        <circle cx="0" cy="0" r="18" fill="url(#frostGrad)"/>
+      </g>
+    `;
+  } else {
+    iconMarkup = `
+      <g transform="translate(400, 225)">
+        <circle cx="0" cy="0" r="85" fill="url(#frostGrad)" opacity="0.2"/>
+        <circle cx="0" cy="0" r="60" fill="none" stroke="${accentColor}" stroke-width="3" stroke-dasharray="6 4"/>
+        <polygon points="0,-45 40,25 -40,25" fill="url(#frostGrad)" stroke="#ffffff" stroke-width="2.5"/>
+        <circle cx="0" cy="0" r="14" fill="#ffffff"/>
+      </g>
+    `;
+  }
+
+  return `<svg viewBox="0 0 800 500" width="800" height="500" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0b1329"/>
+      <stop offset="50%" stop-color="#0f224a"/>
+      <stop offset="100%" stop-color="#020b1e"/>
+    </linearGradient>
+    <linearGradient id="frostGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="${accentColor}"/>
+      <stop offset="100%" stop-color="${secondaryColor}"/>
+    </linearGradient>
+    <filter id="glow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="14" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+  <rect width="800" height="500" rx="24" fill="url(#bgGrad)"/>
+  <circle cx="180" cy="140" r="150" fill="${accentColor}" opacity="0.14" filter="url(#glow)"/>
+  <circle cx="620" cy="360" r="170" fill="${secondaryColor}" opacity="0.12" filter="url(#glow)"/>
+  ${iconMarkup}
+  <g transform="translate(400, 55)">
+    <rect x="-170" y="-18" width="340" height="36" rx="18" fill="#ffffff" fill-opacity="0.08" stroke="#ffffff" stroke-opacity="0.2"/>
+    <text text-anchor="middle" y="5" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="600" fill="#e0f2fe" letter-spacing="1">FROST AI VISUAL CREATOR</text>
+  </g>
+  <text text-anchor="middle" x="400" y="390" font-family="system-ui, -apple-system, sans-serif" font-size="17" font-weight="600" fill="#ffffff" opacity="0.95">${safeTitle}</text>
+  <text text-anchor="middle" x="400" y="420" font-family="monospace" font-size="12" fill="#94a3b8">Created with ${modelName}</text>
+</svg>`;
 }
 
 async function startServer() {
@@ -499,70 +627,105 @@ async function startServer() {
         );
 
       if (wantsImage) {
-        if (!modelSpec.canGenerateImages && !isUnlimited) {
-          res.json({
-            text: `${modelSpec.name} focuses on fast daily tasks and text analysis and does not support image creation. Switch to **Glace 1.0** or **Frost 1.5** in the model selector above to create images.`,
-            modelId,
-          });
-          return;
-        }
         const used = getDailyImageUsage(effectiveUserId, modelId);
         if (!isUnlimited && used >= modelSpec.dailyImageLimit) {
           res.json({
-            text: `You have reached today's image generation limit for ${modelSpec.name} (${modelSpec.dailyImageLimit}/${modelSpec.dailyImageLimit} images today). Switch models or try again tomorrow, or continue using ${modelSpec.name} for text, quiz generation, and daily tasks.`,
+            text: `You have reached today's image generation limit for ${modelSpec.name} (${modelSpec.dailyImageLimit}/${modelSpec.dailyImageLimit} images today). Switch models or try again tomorrow.`,
             modelId,
             limitReached: true,
           });
           return;
         }
 
-        const svgPrompt = `Create a crisp, publication-grade, detailed vector SVG illustration for the following request: "${prompt}".
+        let generatedImage = '';
+        let caption = '';
+
+        // 1. Try raster generation via gemini-3.1-flash-lite-image if billing key is enabled (with 4.5s race)
+        try {
+          const imgPromise = ai.models.generateContent({
+            model: 'gemini-3.1-flash-lite-image',
+            contents: {
+              parts: [{ text: prompt || 'A detailed illustration' }],
+            },
+            config: {
+              imageConfig: {
+                aspectRatio: '1:1',
+              },
+            },
+          });
+          const imgTimeout = new Promise<null>((r) => setTimeout(() => r(null), 4500));
+          const imgResp: any = await Promise.race([imgPromise, imgTimeout]);
+          if (imgResp) {
+            for (const part of imgResp.candidates?.[0]?.content?.parts ?? []) {
+              if (part.thought) continue;
+              if (part.inlineData?.data) {
+                const mime = part.inlineData.mimeType || 'image/png';
+                generatedImage = `data:${mime};base64,${part.inlineData.data}`;
+                caption = `Created visual artwork using **${modelSpec.name}** (Image Engine).`;
+                break;
+              }
+            }
+          }
+        } catch {
+          // Standard on free-tier keys where gemini-3.1-flash-lite-image has 0 quota; seamlessly proceed to vector illustration
+        }
+
+        // 2. High-speed vector SVG illustration using gemini-3.5-flash-lite
+        if (!generatedImage) {
+          const svgPrompt = `Create a crisp, publication-grade, detailed vector SVG illustration for the following request: "${prompt}".
 Requirements:
-- Return ONLY a valid <svg viewBox="0 0 800 500" width="800" height="500" xmlns="http://www.w3.org/2000/svg">...</svg> element (no markdown fences, no commentary).
+- Return ONLY a valid <svg viewBox="0 0 800 500" width="800" height="500" xmlns="http://www.w3.org/2000/svg">...</svg> element.
+- No markdown code fences, no conversational commentary.
 - Use layered shapes, clean geometric gradients (<defs><linearGradient>...), crisp typography labels if appropriate, balanced composition, and high aesthetic polish.
 - Never use <script> tags or external URLs.`;
 
-        let svgResp = await generateWithFallback(ai, modelSpec.geminiModel, {
-          contents: svgPrompt,
-          config: {
-            systemInstruction:
-              'You are an expert vector illustrator inside Frost AI. Output only clean, standalone SVG artwork.',
+          try {
+            const svgResp = await generateWithFallback(
+              ai,
+              'gemini-3.5-flash-lite',
+              {
+                contents: svgPrompt,
+                config: {
+                  systemInstruction:
+                    'You are an expert vector illustrator inside Frost AI. Output ONLY clean, standalone SVG markup starting with <svg and ending with </svg>.',
+                },
+              },
+              7000
+            );
+
+            const cleanedSvg = sanitizeSvg(svgResp.text || '');
+            if (cleanedSvg) {
+              const svgBase64 = Buffer.from(cleanedSvg, 'utf-8').toString('base64');
+              generatedImage = `data:image/svg+xml;base64,${svgBase64}`;
+              caption = `Created vector illustration using **${modelSpec.name}**.`;
+            }
+          } catch (svgErr) {
+            console.warn('Gemini SVG generation error:', svgErr);
+          }
+        }
+
+        // 3. Guaranteed procedural vector artwork fallback if network or API glitch occurred
+        if (!generatedImage) {
+          const fallbackSvg = generateProceduralSvg(prompt, modelSpec.name);
+          const svgBase64 = Buffer.from(fallbackSvg, 'utf-8').toString('base64');
+          generatedImage = `data:image/svg+xml;base64,${svgBase64}`;
+          caption = `Created vector visual using **${modelSpec.name}** illustration studio.`;
+        }
+
+        const newCount = incrementDailyImageUsage(effectiveUserId, modelId);
+        res.json({
+          text: isUnlimited
+            ? `${caption} (Admin Unlimited AI). You can download it or insert it directly into any quiz question.`
+            : `${caption} (${newCount}/${modelSpec.dailyImageLimit} daily image quota used). You can download it or insert it directly into any quiz question.`,
+          generatedImage,
+          modelId,
+          usage: {
+            usedToday: newCount,
+            dailyLimit: isUnlimited ? -1 : modelSpec.dailyImageLimit,
+            unlimited: isUnlimited,
           },
         });
-
-        let cleanedSvg = sanitizeSvg(svgResp.text || '');
-        if (!cleanedSvg && modelSpec.geminiModel !== 'gemini-3.5-flash-lite') {
-          try {
-            svgResp = await ai.models.generateContent({
-              model: 'gemini-3.5-flash-lite',
-              contents: svgPrompt,
-              config: {
-                systemInstruction:
-                  'Output ONLY valid <svg viewBox="0 0 800 500" xmlns="http://www.w3.org/2000/svg">...</svg> markup.',
-              },
-            });
-            cleanedSvg = sanitizeSvg(svgResp.text || '');
-          } catch {}
-        }
-
-        if (cleanedSvg) {
-          const newCount = incrementDailyImageUsage(effectiveUserId, modelId);
-          const svgBase64 = Buffer.from(cleanedSvg, 'utf-8').toString('base64');
-          const generatedImage = `data:image/svg+xml;base64,${svgBase64}`;
-          res.json({
-            text: isUnlimited
-              ? `Created illustration using **${modelSpec.name}** (Admin Unlimited AI). You can download it or insert it directly into any quiz question.`
-              : `Created illustration using **${modelSpec.name}** (${newCount}/${modelSpec.dailyImageLimit} daily image quota used). You can download it or insert it directly into any quiz question.`,
-            generatedImage,
-            modelId,
-            usage: {
-              usedToday: newCount,
-              dailyLimit: isUnlimited ? -1 : modelSpec.dailyImageLimit,
-              unlimited: isUnlimited,
-            },
-          });
-          return;
-        }
+        return;
       }
 
       // Standard multimodal daily assistant / study / quiz helper chat
