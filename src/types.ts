@@ -1,4 +1,4 @@
-export type FrostModelId = 'glace-1.0' | 'sub-zero-0.5' | 'frost-1.5';
+export type FrostModelId = 'glace-1.0' | 'sub-zero-0.5' | 'frost-1.5' | 'cool-2.0';
 
 export type QuestionCategory =
   | 'choice'
@@ -221,6 +221,8 @@ export interface QuizConfig {
   showPointsPerQuestionBadge: boolean;
   compactOptionSpacing: boolean;
   requirePageAnsweredBeforeNext: boolean;
+  showQuestionCardBox: boolean;
+  questionAlignment: 'left' | 'center';
 
   // 6. Question Pool & Randomization (13)
   useQuestionPool: boolean;

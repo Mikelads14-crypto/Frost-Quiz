@@ -9,7 +9,7 @@
         "displayName": { "type": "string", "maxLength": 120 },
         "email": { "type": "string", "format": "email", "maxLength": 200 },
         "photoURL": { "type": "string", "maxLength": 500 },
-        "preferredModel": { "type": "string", "enum": ["glace-1.0", "sub-zero-0.5", "frost-1.5"] },
+        "preferredModel": { "type": "string", "enum": ["glace-1.0", "sub-zero-0.5", "frost-1.5", "cool-2.0"] },
         "role": { "type": "string", "enum": ["user", "admin"] },
         "unlimitedAi": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -77,7 +77,7 @@
         "userEmail": { "type": "string", "maxLength": 200 },
         "userDisplayName": { "type": "string", "maxLength": 120 },
         "title": { "type": "string", "maxLength": 200 },
-        "modelId": { "type": "string", "enum": ["glace-1.0", "sub-zero-0.5", "frost-1.5"] },
+        "modelId": { "type": "string", "enum": ["glace-1.0", "sub-zero-0.5", "frost-1.5", "cool-2.0"] },
         "messages": { "type": "array" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }

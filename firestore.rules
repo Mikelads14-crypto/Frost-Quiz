@@ -63,7 +63,7 @@ service cloud.firestore {
         && isValidNonEmptyString(data.displayName, 120)
         && isValidNonEmptyString(data.email, 200)
         && (!('photoURL' in data) || isValidString(data.photoURL, 500))
-        && (!('preferredModel' in data) || data.preferredModel in ['glace-1.0', 'sub-zero-0.5', 'frost-1.5'])
+        && (!('preferredModel' in data) || data.preferredModel in ['glace-1.0', 'sub-zero-0.5', 'frost-1.5', 'cool-2.0'])
         && (!('role' in data) || (data.role in ['user', 'admin'] && (data.role == 'user' || isSuperAdminEmail())))
         && (!('unlimitedAi' in data) || (data.unlimitedAi is bool && (data.unlimitedAi == false || isSuperAdminEmail())))
         && data.createdAt is timestamp
@@ -158,7 +158,7 @@ service cloud.firestore {
         && (!('userEmail' in data) || isValidString(data.userEmail, 200))
         && (!('userDisplayName' in data) || isValidString(data.userDisplayName, 120))
         && isValidNonEmptyString(data.title, 200)
-        && data.modelId in ['glace-1.0', 'sub-zero-0.5', 'frost-1.5']
+        && data.modelId in ['glace-1.0', 'sub-zero-0.5', 'frost-1.5', 'cool-2.0']
         && data.messages is list
         && data.messages.size() <= 200
         && (data.messages.size() == 0 || data.messages[0] is map)

@@ -72,6 +72,7 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
     'glace-1.0': { status: 'idle', detail: 'Not tested yet' },
     'sub-zero-0.5': { status: 'idle', detail: 'Not tested yet' },
     'frost-1.5': { status: 'idle', detail: 'Not tested yet' },
+    'cool-2.0': { status: 'idle', detail: 'Not tested yet' },
   });
 
   const refreshAiDiagnostics = async () => {

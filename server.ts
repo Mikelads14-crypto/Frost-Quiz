@@ -114,6 +114,7 @@ const FROST_MODELS: Record<
     geminiModel: string;
     canGenerateImages: boolean;
     dailyImageLimit: number;
+    dailyRequestLimit: number;
     systemPersona: string;
   }
 > = {
@@ -122,6 +123,7 @@ const FROST_MODELS: Record<
     geminiModel: 'gemini-4-hydrogen',
     canGenerateImages: true,
     dailyImageLimit: 50,
+    dailyRequestLimit: 30,
     systemPersona:
       'You are Frost AI running on the Glace 1.0 model. You excel at daily life tasks, tutoring, writing, planning, quiz creation, and creating clean visual diagrams/illustrations. Keep responses crisp, structured, and helpful.',
   },
@@ -130,6 +132,7 @@ const FROST_MODELS: Record<
     geminiModel: 'gemini-3.5-flash-lite',
     canGenerateImages: true,
     dailyImageLimit: 50,
+    dailyRequestLimit: 100,
     systemPersona:
       'You are Frost AI running on the Sub Zero 0.5 lightweight model. You specialize in ultra-fast daily tasks, quick answers, summaries, rapid question extraction, and fast diagram/image creation.',
   },
@@ -138,13 +141,24 @@ const FROST_MODELS: Record<
     geminiModel: 'gemini-4-hydrogen',
     canGenerateImages: true,
     dailyImageLimit: 50,
+    dailyRequestLimit: 20,
     systemPersona:
       'You are Frost AI running on the Frost 1.5 flagship assessment model. You provide deep academic reasoning, high-precision question engineering, rubric grading, daily life guidance, and structured visual illustration generation.',
+  },
+  'cool-2.0': {
+    name: 'Cool 2.0',
+    geminiModel: 'gemini-4-hydrogen',
+    canGenerateImages: true,
+    dailyImageLimit: 50,
+    dailyRequestLimit: 30,
+    systemPersona:
+      'You are Frost AI running on the Cool 2.0 Advanced Reasoning & Synthesis engine. You utilize deep chain-of-thought analysis, rigorous logical verification, multi-perspective synthesis, advanced pedagogical modeling, and creative architectural design. Approach every problem by decomposing it into foundational principles, verifying edge cases, and delivering exceptionally thorough, accurate, and structured insights.',
   },
 };
 
 // In-memory runtime stores (bounded for efficiency)
 const imageUsageCounter = new Map<string, { date: string; count: number }>();
+const requestUsageCounter = new Map<string, { date: string; count: number }>();
 let rasterUnavailableUntil = 0;
 
 function getDailyImageUsage(userKey: string, modelId: string) {
@@ -162,6 +176,24 @@ function incrementDailyImageUsage(userKey: string, modelId: string) {
   const key = `${userKey}:${modelId}`;
   const current = getDailyImageUsage(userKey, modelId);
   imageUsageCounter.set(key, { date: today, count: current + 1 });
+  return current + 1;
+}
+
+function getDailyRequestUsage(userKey: string, modelId: string) {
+  const today = new Date().toISOString().slice(0, 10);
+  const key = `${userKey}:${modelId}`;
+  const rec = requestUsageCounter.get(key);
+  if (!rec || rec.date !== today) {
+    return 0;
+  }
+  return rec.count;
+}
+
+function incrementDailyRequestUsage(userKey: string, modelId: string) {
+  const today = new Date().toISOString().slice(0, 10);
+  const key = `${userKey}:${modelId}`;
+  const current = getDailyRequestUsage(userKey, modelId);
+  requestUsageCounter.set(key, { date: today, count: current + 1 });
   return current + 1;
 }
 
@@ -584,18 +616,32 @@ async function startServer() {
         'glace-1.0': {
           usedToday: getDailyImageUsage(userKey, 'glace-1.0'),
           dailyLimit: isUnlimited ? -1 : FROST_MODELS['glace-1.0'].dailyImageLimit,
+          usedRequestsToday: getDailyRequestUsage(userKey, 'glace-1.0'),
+          dailyRequestLimit: isUnlimited ? -1 : FROST_MODELS['glace-1.0'].dailyRequestLimit,
           canGenerateImages: true,
           unlimited: isUnlimited,
         },
         'sub-zero-0.5': {
           usedToday: getDailyImageUsage(userKey, 'sub-zero-0.5'),
           dailyLimit: isUnlimited ? -1 : FROST_MODELS['sub-zero-0.5'].dailyImageLimit,
+          usedRequestsToday: getDailyRequestUsage(userKey, 'sub-zero-0.5'),
+          dailyRequestLimit: isUnlimited ? -1 : FROST_MODELS['sub-zero-0.5'].dailyRequestLimit,
           canGenerateImages: FROST_MODELS['sub-zero-0.5'].canGenerateImages,
           unlimited: isUnlimited,
         },
         'frost-1.5': {
           usedToday: getDailyImageUsage(userKey, 'frost-1.5'),
           dailyLimit: isUnlimited ? -1 : FROST_MODELS['frost-1.5'].dailyImageLimit,
+          usedRequestsToday: getDailyRequestUsage(userKey, 'frost-1.5'),
+          dailyRequestLimit: isUnlimited ? -1 : FROST_MODELS['frost-1.5'].dailyRequestLimit,
+          canGenerateImages: true,
+          unlimited: isUnlimited,
+        },
+        'cool-2.0': {
+          usedToday: getDailyImageUsage(userKey, 'cool-2.0'),
+          dailyLimit: isUnlimited ? -1 : FROST_MODELS['cool-2.0'].dailyImageLimit,
+          usedRequestsToday: getDailyRequestUsage(userKey, 'cool-2.0'),
+          dailyRequestLimit: isUnlimited ? -1 : FROST_MODELS['cool-2.0'].dailyRequestLimit,
           canGenerateImages: true,
           unlimited: isUnlimited,
         },
@@ -619,6 +665,17 @@ async function startServer() {
       const effectiveUserId = identity?.uid || userId;
       const modelSpec = FROST_MODELS[modelId] || FROST_MODELS['glace-1.0'];
       const ai = getAiClient();
+
+      const reqUsed = getDailyRequestUsage(effectiveUserId, modelId);
+      if (!isUnlimited && reqUsed >= modelSpec.dailyRequestLimit) {
+        res.json({
+          text: `You have reached today's request limit for ${modelSpec.name} (${modelSpec.dailyRequestLimit}/${modelSpec.dailyRequestLimit} requests today). Switch models or try again tomorrow.`,
+          modelId,
+          limitReached: true,
+        });
+        return;
+      }
+      const newReqCount = incrementDailyRequestUsage(effectiveUserId, modelId);
 
       // Detect if user wants image creation
       const wantsImage =

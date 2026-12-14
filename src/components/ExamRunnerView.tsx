@@ -2214,15 +2214,19 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
               return (
                 <div
                   key={q.id}
-                  style={{ backgroundColor: config.cardSurfaceColor }}
+                  style={{
+                    backgroundColor: config.showQuestionCardBox !== false ? config.cardSurfaceColor : 'transparent',
+                  }}
                   className={`p-4 sm:p-7 space-y-5 ${radiusClass} ${
-                    config.enableHighContrastMode
+                    config.showQuestionCardBox === false
+                      ? 'border-0 shadow-none bg-transparent p-0'
+                      : config.enableHighContrastMode
                       ? 'border-2 border-slate-900 dark:border-white shadow-sm'
                       : 'border border-slate-200/80'
-                  }`}
+                  } ${config.questionAlignment === 'center' ? 'text-center' : ''}`}
                 >
                   {/* Question Header */}
-                  <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200/50">
+                  <div className={`flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200/50 ${config.questionAlignment === 'center' ? 'justify-center' : ''}`}>
                     <div className="flex items-center gap-2 text-xs opacity-70">
                       {config.showQuestionNumbers && (
                         <span className="font-mono font-semibold opacity-100">
@@ -2288,11 +2292,12 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
 
                   {/* Rich Text Question Prompt */}
                   <div
-                    className="fq-rich-content font-medium leading-relaxed"
+                    className={`fq-rich-content font-medium leading-relaxed ${config.questionAlignment === 'center' ? 'text-center flex flex-col items-center' : ''}`}
                     dangerouslySetInnerHTML={{ __html: sanitizeRichHtml(q.promptHtml) }}
                   />
 
                   {/* Interactive Question Control */}
+                  <div className={config.questionAlignment === 'center' ? 'flex flex-col items-center justify-center' : ''}>
                   <QuestionInteractive
                     question={q}
                     config={config}
@@ -2306,6 +2311,7 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
                     disabled={isLocked}
                     shuffledOptions={shuffledOptionsMap[q.id]}
                   />
+                  </div>
 
                   {/* Inline Correction During Exam */}
                   {inlineGrade && config.correctionTiming === 'during_exam' && (
@@ -2511,8 +2517,11 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
       <div className="max-w-4xl mx-auto space-y-6 sm:space-y-8">
         {/* Score Display Card by Configured Template */}
         <div
-          style={{ backgroundColor: config.cardSurfaceColor }}
-          className={`p-5 sm:p-8 border border-slate-200/80 space-y-6 ${radiusClass}`}
+          style={{
+            backgroundColor: config.cardSurfaceColor,
+            borderColor: config.primaryAccentColor,
+          }}
+          className={`p-5 sm:p-8 border-2 shadow-md space-y-6 ${radiusClass}`}
         >
           {heldForApproval ? (
             <div className="text-center space-y-3 py-6">
@@ -2523,13 +2532,13 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
               </p>
             </div>
           ) : config.scoreTemplate === 'certificate_award' ? (
-            <div className="border-2 border-slate-300/80 rounded-xl p-8 text-center space-y-5">
+            <div className="border-2 rounded-xl p-8 text-center space-y-5" style={{ borderColor: config.primaryAccentColor }}>
               <Award className="w-10 h-10 mx-auto" style={{ color: config.primaryAccentColor }} />
               <div className="text-xs font-medium opacity-60">Certificate of Assessment Completion</div>
               <h2 className="text-3xl font-semibold tracking-tight">{finalSubmission.candidateName}</h2>
               <p className="text-sm opacity-75">
                 Completed <strong>{quiz.title}</strong> with a score of{' '}
-                <span className="font-mono font-semibold">
+                <span className="font-mono font-semibold" style={{ color: config.primaryAccentColor }}>
                   {config.showPointTotalOnScore !== false
                     ? `${finalSubmission.score} / ${finalSubmission.maxScore} (${pct}%)`
                     : `${pct}%`}
@@ -2560,7 +2569,7 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
                   />
                 </svg>
                 <div className="absolute inset-0 flex flex-col items-center justify-center">
-                  <span className="text-2xl font-mono font-semibold tabular-nums">{pct}%</span>
+                  <span className="text-2xl font-mono font-semibold tabular-nums" style={{ color: config.primaryAccentColor }}>{pct}%</span>
                   {config.showGradeLetterOnScore && (
                     <span className="text-xs font-semibold opacity-70">Grade {gradeLetter}</span>
                   )}
@@ -2574,7 +2583,7 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
                 <div className="text-sm font-mono tabular-nums pt-1">
                   {config.showPointTotalOnScore !== false && (
                     <>
-                      Score: <strong>{finalSubmission.score}</strong> / {finalSubmission.maxScore} pts
+                      Score: <strong style={{ color: config.primaryAccentColor }}>{finalSubmission.score}</strong> / {finalSubmission.maxScore} pts
                       {config.showTimeSpentBreakdown && ' · '}
                     </>
                   )}
@@ -2618,19 +2627,19 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
                 {config.showPointTotalOnScore !== false && (
                   <div>
                     <div className="text-xs opacity-65">Final Score</div>
-                    <div className="text-2xl font-mono font-semibold tabular-nums mt-0.5">
+                    <div className="text-2xl font-mono font-semibold tabular-nums mt-0.5" style={{ color: config.primaryAccentColor }}>
                       {finalSubmission.score} / {finalSubmission.maxScore}
                     </div>
                   </div>
                 )}
                 <div>
                   <div className="text-xs opacity-65">Percentage</div>
-                  <div className="text-2xl font-mono font-semibold tabular-nums mt-0.5">{pct}%</div>
+                  <div className="text-2xl font-mono font-semibold tabular-nums mt-0.5" style={{ color: config.primaryAccentColor }}>{pct}%</div>
                 </div>
                 {config.showGradeLetterOnScore && (
                   <div>
                     <div className="text-xs opacity-65">Grade</div>
-                    <div className="text-2xl font-mono font-semibold mt-0.5">{gradeLetter}</div>
+                    <div className="text-2xl font-mono font-semibold mt-0.5" style={{ color: config.primaryAccentColor }}>{gradeLetter}</div>
                   </div>
                 )}
                 {config.showTimeSpentBreakdown && (

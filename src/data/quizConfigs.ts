@@ -136,6 +136,8 @@ export const DEFAULT_QUIZ_CONFIG: QuizConfig = {
   showPointsPerQuestionBadge: true,
   compactOptionSpacing: false,
   requirePageAnsweredBeforeNext: false,
+  showQuestionCardBox: true,
+  questionAlignment: 'left',
 
   // 6. Question Pool & Randomization (13)
   useQuestionPool: false,

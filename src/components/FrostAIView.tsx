@@ -73,6 +73,13 @@ const FROST_MODEL_CARDS: {
     capabilities: 'Deep reasoning · Image creation (50/day) · Rubric AI',
     canCreateImages: true,
   },
+  {
+    id: 'cool-2.0',
+    name: 'Cool 2.0',
+    summary: 'Creative design, reasoning & image creation',
+    capabilities: 'Advanced reasoning · Image creation (50/day) · Creative chat',
+    canCreateImages: true,
+  },
 ];
 
 const DEFAULT_FROST_USAGE: Record<
@@ -82,6 +89,7 @@ const DEFAULT_FROST_USAGE: Record<
   'glace-1.0': { usedToday: 0, dailyLimit: 50, canGenerateImages: true, unlimited: false },
   'sub-zero-0.5': { usedToday: 0, dailyLimit: 50, canGenerateImages: true, unlimited: false },
   'frost-1.5': { usedToday: 0, dailyLimit: 50, canGenerateImages: true, unlimited: false },
+  'cool-2.0': { usedToday: 0, dailyLimit: 50, canGenerateImages: true, unlimited: false },
 };
 
 async function getAuthHeaders(): Promise<Record<string, string>> {
@@ -722,6 +730,14 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
                   </div>
                 ))
               )}
+              {sending && (
+                <div className="flex justify-start">
+                  <div className="fq-frost-soft rounded-2xl px-4 py-3 text-sm flex items-center gap-3 text-slate-700 dark:text-slate-300 shadow-sm animate-pulse">
+                    <div className="w-4 h-4 rounded-full border-2 border-sky-500 border-t-transparent animate-spin shrink-0" />
+                    <span className="font-medium">Frost AI ({currentModelSpec.name}) is thinking and generating...</span>
+                  </div>
+                </div>
+              )}
               <div ref={chatEndRef} />
             </div>
 
@@ -992,7 +1008,17 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
 
           {/* Preview Generated Questions */}
           <div className="lg:col-span-6 fq-frost rounded-2xl p-4 sm:p-6 space-y-4">
-            {!generatedDraft ? (
+            {generatingQuiz ? (
+              <div className="py-20 text-center space-y-3">
+                <div className="w-8 h-8 mx-auto rounded-full border-2 border-sky-500 border-t-transparent animate-spin" />
+                <p className="text-sm font-semibold text-slate-900 dark:text-white">
+                  Frost AI is thinking and drafting quiz questions...
+                </p>
+                <p className="text-xs text-slate-500 max-w-xs mx-auto">
+                  Analyzing prompt, text notes, and attached images to engineer structured questions.
+                </p>
+              </div>
+            ) : !generatedDraft ? (
               <div className="py-16 text-center space-y-2 text-slate-500 dark:text-slate-400">
                 <FileQuestion className="w-8 h-8 mx-auto text-slate-300 dark:text-slate-600" />
                 <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
