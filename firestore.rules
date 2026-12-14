@@ -228,6 +228,34 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidRtcSignal(data, sessionId, signalId) {
+      return data.keys().hasAll([
+          'signalId', 'sessionId', 'quizId', 'ownerId', 'viewerId',
+          'kind', 'action', 'sdp', 'iceCandidates', 'nonce', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'signalId', 'sessionId', 'quizId', 'ownerId', 'viewerId',
+          'kind', 'action', 'sdp', 'iceCandidates', 'nonce', 'createdAt', 'updatedAt'
+        ])
+        && data.signalId == signalId
+        && data.signalId in ['creator_face', 'candidate_face', 'creator_screen', 'candidate_screen']
+        && data.sessionId == sessionId
+        && isValidId(data.sessionId)
+        && isValidId(data.quizId)
+        && isValidId(data.ownerId)
+        && isValidId(data.viewerId)
+        && data.kind in ['face', 'screen']
+        && data.action in ['request', 'offer', 'answer', 'stopped']
+        && isValidString(data.sdp, 30000)
+        && data.iceCandidates is list
+        && data.iceCandidates.size() <= 30
+        && (data.iceCandidates.size() == 0 || (data.iceCandidates[0] is string && data.iceCandidates[0].size() <= 1024))
+        && data.nonce is int
+        && data.nonce >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidSystemConfig(data, configId) {
       return data.keys().hasAll(['id', 'geminiApiKey', 'updatedAt'])
         && data.keys().hasOnly(['id', 'geminiApiKey', 'updatedAt'])
@@ -463,6 +491,81 @@ service cloud.firestore {
       allow delete: if isSignedIn()
         && isValidId(sessionId)
         && existing().ownerId == request.auth.uid;
+
+      // Subcollection: /liveSessions/{sessionId}/rtcSignals/{signalId}
+      match /rtcSignals/{signalId} {
+        function getRtcParentSession() {
+          return get(/databases/$(database)/documents/liveSessions/$(sessionId)).data;
+        }
+
+        function rtcParentSessionExists() {
+          return exists(/databases/$(database)/documents/liveSessions/$(sessionId));
+        }
+
+        allow get: if isValidId(sessionId)
+          && signalId in ['creator_face', 'candidate_face', 'creator_screen', 'candidate_screen']
+          && (
+            resource == null ||
+            (isSignedIn() && existing().ownerId == request.auth.uid) ||
+            (rtcParentSessionExists() && getRtcParentSession().status in ['active', 'warning'])
+          );
+
+        allow list: if false;
+
+        allow create: if isValidId(sessionId)
+          && signalId in ['creator_face', 'candidate_face', 'creator_screen', 'candidate_screen']
+          && isValidRtcSignal(incoming(), sessionId, signalId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && rtcParentSessionExists()
+          && incoming().ownerId == getRtcParentSession().ownerId
+          && incoming().quizId == getRtcParentSession().quizId
+          && (
+            (
+              isSignedIn()
+              && getRtcParentSession().ownerId == request.auth.uid
+              && signalId in ['creator_face', 'creator_screen']
+              && incoming().action in ['request', 'answer']
+            ) ||
+            (
+              getRtcParentSession().status in ['active', 'warning']
+              && signalId in ['candidate_face', 'candidate_screen']
+              && incoming().action in ['offer', 'stopped']
+            )
+          );
+
+        allow update: if isValidId(sessionId)
+          && signalId in ['creator_face', 'candidate_face', 'creator_screen', 'candidate_screen']
+          && isValidRtcSignal(incoming(), sessionId, signalId)
+          && incoming().signalId == existing().signalId
+          && incoming().sessionId == existing().sessionId
+          && incoming().quizId == existing().quizId
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && rtcParentSessionExists()
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'viewerId', 'kind', 'action', 'sdp', 'iceCandidates', 'nonce', 'updatedAt'
+          ])
+          && (
+            (
+              isSignedIn()
+              && existing().ownerId == request.auth.uid
+              && signalId in ['creator_face', 'creator_screen']
+              && incoming().action in ['request', 'answer']
+            ) ||
+            (
+              getRtcParentSession().status in ['active', 'warning']
+              && signalId in ['candidate_face', 'candidate_screen']
+              && incoming().action in ['offer', 'stopped']
+            )
+          );
+
+        allow delete: if isSignedIn()
+          && isValidId(sessionId)
+          && signalId in ['creator_face', 'candidate_face', 'creator_screen', 'candidate_screen']
+          && existing().ownerId == request.auth.uid;
+      }
     }
 
     // Collection: /systemConfig/{configId} (Serverless Frost AI Cloud Key)

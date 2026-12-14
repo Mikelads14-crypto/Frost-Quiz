@@ -128,6 +128,26 @@
       },
       "required": ["sessionId", "quizId", "quizTitle", "ownerId", "candidateName", "candidateEmail", "startedAt", "lastHeartbeatAt", "currentQuestionIndex", "totalQuestions", "elapsedSeconds", "warningsCount", "warnings", "visitedSites", "audioTranscripts", "status", "createdAt", "updatedAt"]
     },
+    "RtcSignal": {
+      "title": "RtcSignal",
+      "description": "WebRTC SDP and ICE signaling document for live proctoring video streaming.",
+      "type": "object",
+      "properties": {
+        "signalId": { "type": "string", "enum": ["creator_face", "candidate_face", "creator_screen", "candidate_screen"] },
+        "sessionId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "quizId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "viewerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "kind": { "type": "string", "enum": ["face", "screen"] },
+        "action": { "type": "string", "enum": ["request", "offer", "answer", "stopped"] },
+        "sdp": { "type": "string", "maxLength": 30000 },
+        "iceCandidates": { "type": "array" },
+        "nonce": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["signalId", "sessionId", "quizId", "ownerId", "viewerId", "kind", "action", "sdp", "iceCandidates", "nonce", "createdAt", "updatedAt"]
+    },
     "SystemConfig": {
       "title": "SystemConfig",
       "description": "System-wide settings such as serverless Frost AI configuration.",
@@ -164,6 +184,10 @@
     "/liveSessions/{sessionId}": {
       "schema": { "$ref": "#/entities/LiveSession" },
       "description": "Real-time serverless proctoring sessions synced between candidate and creator."
+    },
+    "/liveSessions/{sessionId}/rtcSignals/{signalId}": {
+      "schema": { "$ref": "#/entities/RtcSignal" },
+      "description": "WebRTC signaling channel between candidate and creator for live video proctoring."
     },
     "/systemConfig/{configId}": {
       "schema": { "$ref": "#/entities/SystemConfig" },

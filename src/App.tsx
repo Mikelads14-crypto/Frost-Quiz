@@ -312,6 +312,7 @@ function FrostQuizApp() {
   const [quizzes, setQuizzes] = useState<QuizDocument[]>([]);
   const [editingQuiz, setEditingQuiz] = useState<QuizDocument | null>(null);
   const [previewExamQuiz, setPreviewExamQuiz] = useState<QuizDocument | null>(null);
+  const [splitMonitorPreview, setSplitMonitorPreview] = useState<boolean>(false);
   const [submissions, setSubmissions] = useState<SubmissionDocument[]>([]);
   const [analyticsQuizId, setAnalyticsQuizId] = useState<string>('all');
   const [frostThreads, setFrostThreads] = useState<FrostChatThread[]>([]);
@@ -905,6 +906,16 @@ function FrostQuizApp() {
   // Creator Live Proctoring Real-Time Firestore Subscription (works on Netlify without WebSockets)
   useEffect(() => {
     if (!authReady || !user) return;
+    const cleanupLiveSessionArtifacts = async (sid: string) => {
+      const signalIds = ['creator_face', 'candidate_face', 'creator_screen', 'candidate_screen'];
+      await Promise.all(
+        signalIds.map((sig) =>
+          deleteDoc(doc(db, 'liveSessions', sid, 'rtcSignals', sig)).catch(() => {})
+        )
+      );
+      deleteDoc(doc(db, 'liveSessions', sid)).catch(() => {});
+    };
+
     const liveQuery = query(
       collection(db, 'liveSessions'),
       where('ownerId', '==', user.uid),
@@ -920,17 +931,17 @@ function FrostQuizApp() {
         snapshot.docs.forEach((d) => {
           const data = d.data() as LiveProctorSession;
           const hbMs = toMs(data.lastHeartbeatAt || data.startedAt);
-          const isStale = hbMs > 0 && now - hbMs > 15 * 60_000;
+          const isStale = hbMs > 0 && now - hbMs > 3 * 60_000;
 
           if (data.status === 'submitted') {
             sawNewSubmission = true;
             knownLiveSessionsRef.current.delete(d.id);
-            // Clean up finished session doc after transition
-            deleteDoc(doc(db, 'liveSessions', d.id)).catch(() => {});
+            void cleanupLiveSessionArtifacts(d.id);
             return;
           }
-          if (isStale) {
-            deleteDoc(doc(db, 'liveSessions', d.id)).catch(() => {});
+          if (data.status === 'terminated' || isStale) {
+            knownLiveSessionsRef.current.delete(d.id);
+            void cleanupLiveSessionArtifacts(d.id);
             return;
           }
           active.push({ ...data, sessionId: d.id });
@@ -944,7 +955,9 @@ function FrostQuizApp() {
         }
       },
       (err) => {
-        console.warn('Live proctoring listener warning:', err);
+        if (!isOfflineOrNetworkError(err)) {
+          console.warn('Live proctoring listener warning:', err);
+        }
       }
     );
 
@@ -1472,18 +1485,73 @@ function FrostQuizApp() {
   }
 
   // =========================================================================
-  // ROUTE 2: CREATOR TESTING / PREVIEWING AN EXAM DIRECTLY
+  // ROUTE 2: CREATOR TESTING / PREVIEWING AN EXAM DIRECTLY (WITH SPLIT MONITOR)
   // =========================================================================
   if (previewExamQuiz) {
+    if (splitMonitorPreview) {
+      return (
+        <div className="min-h-screen grid grid-cols-1 xl:grid-cols-12 bg-slate-950/5 dark:bg-slate-950">
+          <div className="xl:col-span-7 min-w-0 border-b xl:border-b-0 xl:border-r border-slate-200/70 dark:border-slate-800/80">
+            <ExamRunnerView
+              quiz={previewExamQuiz}
+              currentUid={user?.uid}
+              onExit={() => {
+                setPreviewExamQuiz(null);
+                setSplitMonitorPreview(false);
+              }}
+              onSubmitted={(sub) => {
+                setSubmissions((prev) => (prev.some((s) => s.id === sub.id) ? prev : [sub, ...prev]));
+              }}
+            />
+          </div>
+          <aside className="xl:col-span-5 min-w-0 p-4 sm:p-6 overflow-y-auto xl:max-h-screen xl:sticky xl:top-0">
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-sky-700 dark:text-sky-300 uppercase tracking-wider">
+                Creator Split-View Live Monitor
+              </span>
+              <button
+                type="button"
+                onClick={() => setSplitMonitorPreview(false)}
+                className="px-2.5 py-1 text-xs font-medium fq-frost-soft rounded-lg text-slate-700 dark:text-slate-200"
+              >
+                Full-Screen Exam Only
+              </button>
+            </div>
+            <LiveProctoringView
+              sessions={liveSessions}
+              ownerId={user?.uid}
+              onSendAction={handleProctorAction}
+              compactSplit
+            />
+          </aside>
+        </div>
+      );
+    }
+
     return (
-      <ExamRunnerView
-        quiz={previewExamQuiz}
-        currentUid={user?.uid}
-        onExit={() => setPreviewExamQuiz(null)}
-        onSubmitted={(sub) => {
-          setSubmissions((prev) => (prev.some((s) => s.id === sub.id) ? prev : [sub, ...prev]));
-        }}
-      />
+      <div className="relative">
+        {previewExamQuiz.config.proctoringEnabled && (
+          <button
+            type="button"
+            onClick={() => setSplitMonitorPreview(true)}
+            className="fixed bottom-4 left-4 z-50 inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-sky-600/95 hover:bg-sky-500 rounded-xl shadow-lg backdrop-blur-md"
+          >
+            <Eye className="w-3.5 h-3.5" />
+            Show Live Proctor Video Monitor
+          </button>
+        )}
+        <ExamRunnerView
+          quiz={previewExamQuiz}
+          currentUid={user?.uid}
+          onExit={() => {
+            setPreviewExamQuiz(null);
+            setSplitMonitorPreview(false);
+          }}
+          onSubmitted={(sub) => {
+            setSubmissions((prev) => (prev.some((s) => s.id === sub.id) ? prev : [sub, ...prev]));
+          }}
+        />
+      </div>
     );
   }
 
@@ -2173,14 +2241,36 @@ function FrostQuizApp() {
           {activeTab === 'proctoring' && (
             <LiveProctoringView
               sessions={liveSessions}
+              ownerId={user.uid}
               onSendAction={handleProctorAction}
-              onLaunchTestExam={() => {
-                const targetQuiz = quizzes[0] || (user ? buildStarterQuiz(user.uid, true) : null);
-                if (targetQuiz) {
-                  setPreviewExamQuiz(targetQuiz);
-                } else {
-                  showToast('Please create a quiz first to test live proctoring.');
+              testQuizUrl={
+                quizzes[0]?.shortCode
+                  ? `${window.location.origin}/?q=${encodeURIComponent(quizzes[0].shortCode)}`
+                  : null
+              }
+              onLaunchTestExam={async () => {
+                if (!user) {
+                  showToast('Please sign in first to test live proctoring.');
+                  return;
                 }
+                const baseQuiz = quizzes[0] || buildStarterQuiz(user.uid, true);
+                const testQuiz: QuizDocument = {
+                  ...baseQuiz,
+                  status: 'published',
+                  config: {
+                    ...DEFAULT_QUIZ_CONFIG,
+                    ...baseQuiz.config,
+                    proctoringEnabled: true,
+                    isPublished: true,
+                  },
+                };
+                try {
+                  if (navigator.onLine) {
+                    await handleSaveQuiz(testQuiz, { silent: true });
+                  }
+                } catch {}
+                setSplitMonitorPreview(true);
+                setPreviewExamQuiz(testQuiz);
               }}
             />
           )}

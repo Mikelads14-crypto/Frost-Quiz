@@ -1113,6 +1113,19 @@ Return JSON with: earnedPoints (number between 0 and ${maxPoints}), feedback (co
           return;
         }
 
+        if (msg.type === 'rtc:signal' && msg.sessionId) {
+          const targetSignalId = String(msg.signalId || '');
+          if (targetSignalId.startsWith('candidate_') && msg.ownerId) {
+            broadcastToCreator(String(msg.ownerId), msg);
+          } else if (targetSignalId.startsWith('creator_')) {
+            const targetWs = studentSockets.get(String(msg.sessionId));
+            if (targetWs && targetWs.readyState === WebSocket.OPEN) {
+              targetWs.send(JSON.stringify(msg));
+            }
+          }
+          return;
+        }
+
         if (msg.type === 'creator:action' && msg.sessionId) {
           const targetWs = studentSockets.get(String(msg.sessionId));
           if (targetWs && targetWs.readyState === WebSocket.OPEN) {

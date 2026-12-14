@@ -21,6 +21,12 @@ import { QuestionInteractive } from './QuestionInteractive';
 import { generateSafeId, sanitizeForFirestore, sanitizeRichHtml, stripHtmlToText } from '../utils/sanitize';
 import { checkActiveInternet, useOnlineStatus } from '../hooks/useOnlineStatus';
 import {
+  CandidateProctorRtcPublisher,
+  getProctorWsUrl,
+  RtcSignalMessage,
+  RtcStreamKind,
+} from '../utils/liveProctorRtc';
+import {
   Clock,
   ShieldAlert,
   Flag,
@@ -115,10 +121,18 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [timerPaused, setTimerPaused] = useState(false);
 
-  // Proctoring runtime state (serverless Firestore real-time sync)
+  // Proctoring runtime state (WebRTC live video + serverless Firestore + optional WS relay)
   const sessionIdRef = useRef<string>(generateSafeId('sess'));
   const liveUnsubRef = useRef<(() => void) | null>(null);
   const liveSessionActiveRef = useRef<boolean>(false);
+  const rtcPublisherRef = useRef<CandidateProctorRtcPublisher | null>(null);
+  const proctorWsRef = useRef<WebSocket | null>(null);
+  const rtcFaceConnectedRef = useRef<boolean>(false);
+  const rtcScreenConnectedRef = useRef<boolean>(false);
+  const terminatedByCreatorRef = useRef<boolean>(false);
+  const examStartedAtMsRef = useRef<number>(0);
+  const enteredFullscreenRef = useRef<boolean>(false);
+  const lastFallbackFramePushAtRef = useRef<number>(0);
   const lastCommandNonceRef = useRef<number>(0);
   const initialEvidenceCapturedRef = useRef<boolean>(false);
   const faceVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -126,6 +140,7 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
   const faceStreamRef = useRef<MediaStream | null>(null);
   const screenStreamRef = useRef<MediaStream | null>(null);
   const micStreamRef = useRef<MediaStream | null>(null);
+  const combinedFaceStreamRef = useRef<MediaStream | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const audioMonitorTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const speechRecRef = useRef<any>(null);
@@ -138,6 +153,8 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
   const [faceInFrame, setFaceInFrame] = useState(true);
   const [screenReady, setScreenReady] = useState(false);
   const [micReady, setMicReady] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [rtcFaceLive, setRtcFaceLive] = useState(false);
   const [warnings, setWarnings] = useState<ProctorWarningEvent[]>([]);
   const [visitedSites, setVisitedSites] = useState<VisitedSiteLog[]>([]);
   const [audioTranscripts, setAudioTranscripts] = useState<AudioTranscriptEntry[]>([]);
@@ -320,18 +337,54 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
     return ref;
   };
 
+  const getRtcStreamForKind = useCallback((kind: RtcStreamKind): MediaStream | null => {
+    if (kind === 'screen') {
+      const scr = screenStreamRef.current;
+      if (!scr || scr.getVideoTracks().every((t) => t.readyState !== 'live')) return null;
+      return scr;
+    }
+    const videoTracks = faceStreamRef.current?.getVideoTracks().filter((t) => t.readyState === 'live') || [];
+    const audioTracks = micStreamRef.current?.getAudioTracks().filter((t) => t.readyState === 'live') || [];
+    if (videoTracks.length === 0) return null;
+    const stream = new MediaStream([...videoTracks, ...audioTracks]);
+    combinedFaceStreamRef.current = stream;
+    return stream;
+  }, []);
+
   const cleanupProctoring = useCallback((submitted: boolean) => {
+    if (rtcPublisherRef.current) {
+      rtcPublisherRef.current.stop();
+      rtcPublisherRef.current = null;
+    }
+    rtcFaceConnectedRef.current = false;
+    rtcScreenConnectedRef.current = false;
+    setRtcFaceLive(false);
+
+    if (proctorWsRef.current) {
+      try {
+        if (proctorWsRef.current.readyState === WebSocket.OPEN) {
+          proctorWsRef.current.send(
+            JSON.stringify({ type: 'student:leave', submitted })
+          );
+        }
+        proctorWsRef.current.close();
+      } catch {}
+      proctorWsRef.current = null;
+    }
+
     if (liveUnsubRef.current) {
       liveUnsubRef.current();
       liveUnsubRef.current = null;
     }
     if (liveSessionActiveRef.current) {
       liveSessionActiveRef.current = false;
-      updateDoc(doc(db, 'liveSessions', sessionIdRef.current), {
-        status: submitted ? 'submitted' : 'terminated',
-        lastHeartbeatAt: new Date().toISOString(),
-        updatedAt: serverTimestamp(),
-      }).catch(() => {});
+      if (!terminatedByCreatorRef.current) {
+        updateDoc(doc(db, 'liveSessions', sessionIdRef.current), {
+          status: submitted ? 'submitted' : 'terminated',
+          lastHeartbeatAt: new Date().toISOString(),
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
+      }
     }
     if (audioMonitorTimerRef.current) {
       clearInterval(audioMonitorTimerRef.current);
@@ -347,6 +400,7 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
     faceStreamRef.current = null;
     screenStreamRef.current = null;
     micStreamRef.current = null;
+    combinedFaceStreamRef.current = null;
     try {
       speechRecRef.current?.stop();
     } catch {}
@@ -681,12 +735,16 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
     if (!navigator.mediaDevices?.getUserMedia) return false;
     try {
       faceStreamRef.current?.getTracks().forEach((t) => t.stop());
-      const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: 'user' },
+        audio: false,
+      });
       faceStreamRef.current = stream;
       const track = stream.getVideoTracks()[0];
       if (track) {
         track.onended = () => {
           setFaceReady(false);
+          rtcPublisherRef.current?.notifyStreamUpdated('face');
           if (phaseRef.current === 'exam' && config.proctoringEnabled) {
             logProctorWarning('face_missing', 'Camera feed disconnected during exam.', 'high');
           }
@@ -697,6 +755,7 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
         faceVideoRef.current.play().catch(() => {});
       }
       setFaceReady(true);
+      rtcPublisherRef.current?.notifyStreamUpdated('face');
       return true;
     } catch {
       setFaceReady(false);
@@ -708,12 +767,15 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
     if (!navigator.mediaDevices?.getDisplayMedia) return false;
     try {
       screenStreamRef.current?.getTracks().forEach((t) => t.stop());
-      const screenStream = await navigator.mediaDevices.getDisplayMedia({ video: true });
+      const screenStream = await navigator.mediaDevices.getDisplayMedia({
+        video: { frameRate: { ideal: 15, max: 24 } },
+      });
       screenStreamRef.current = screenStream;
       const track = screenStream.getVideoTracks()[0];
       if (track) {
         track.onended = () => {
           setScreenReady(false);
+          rtcPublisherRef.current?.notifyStreamUpdated('screen');
           if (phaseRef.current === 'exam' && config.proctoringEnabled) {
             logProctorWarning(
               'screen_share_stopped',
@@ -728,6 +790,7 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
         screenVideoRef.current.play().catch(() => {});
       }
       setScreenReady(true);
+      rtcPublisherRef.current?.notifyStreamUpdated('screen');
       return true;
     } catch {
       setScreenReady(false);
@@ -850,6 +913,9 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
     }
 
     setMicReady(gotAudio);
+    if (gotAudio) {
+      rtcPublisherRef.current?.notifyStreamUpdated('face');
+    }
     return gotAudio;
   }, [config.maxAudioNoiseEvents, logProctorWarning]);
 
@@ -959,37 +1025,102 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
     setElapsedSeconds(0);
     setCurrentPage(0);
 
-    // Initialize live proctoring media & Firestore live session if enabled
+    // Initialize live proctoring media, WebRTC video publisher, optional WS relay, & Firestore session
     if (config.proctoringEnabled) {
+      terminatedByCreatorRef.current = false;
+      enteredFullscreenRef.current = false;
+      rtcFaceConnectedRef.current = false;
+      rtcScreenConnectedRef.current = false;
+      setRtcFaceLive(false);
+
+      let camOk = !config.requireWebcam;
+      let scrOk = !config.requireScreenShare;
+
       if (config.requireScreenShare) {
-        await startScreenProctoring();
+        scrOk = await startScreenProctoring();
       }
       if (config.requireWebcam) {
-        await startWebcamProctoring();
+        camOk = await startWebcamProctoring();
       }
       if (config.requireMicrophone) {
         await startMicProctoring();
       }
+
       if (config.detectFullscreenExit && document.documentElement.requestFullscreen) {
-        document.documentElement.requestFullscreen().catch(() => {});
+        try {
+          await document.documentElement.requestFullscreen();
+          if (document.fullscreenElement) {
+            enteredFullscreenRef.current = true;
+            setIsFullscreen(true);
+          }
+        } catch {
+          setIsFullscreen(Boolean(document.fullscreenElement));
+        }
       }
 
-      // Register live proctoring session in Firestore (works for published exams & creator previews)
       const sid = sessionIdRef.current;
+      const safeName = (candidateName.trim() || 'Candidate').slice(0, 160);
+      const safeEmail = (candidateEmail.trim() || 'candidate@frostquiz.local').slice(0, 200);
+      const safeQuizTitle = (quiz.title || 'Quiz').slice(0, 240);
+      const safeTotalQ = Math.max(0, Math.floor(pool.length));
+
+      // Connect optional /ws/proctor WebSocket for instant signaling & low-latency fallback stream
+      const wsUrl = getProctorWsUrl();
+      if (wsUrl && typeof WebSocket !== 'undefined') {
+        try {
+          const ws = new WebSocket(wsUrl);
+          proctorWsRef.current = ws;
+          ws.onopen = () => {
+            try {
+              ws.send(
+                JSON.stringify({
+                  type: 'student:join',
+                  sessionId: sid,
+                  quizId: quiz.id,
+                  quizTitle: safeQuizTitle,
+                  ownerId: quiz.ownerId,
+                  candidateName: safeName,
+                  candidateEmail: safeEmail,
+                  totalQuestions: safeTotalQ,
+                })
+              );
+            } catch {}
+          };
+          ws.onmessage = (ev) => {
+            try {
+              const msg = JSON.parse(String(ev.data || '{}'));
+              if (msg?.type === 'rtc:signal') {
+                rtcPublisherRef.current?.handleWsSignal(msg as RtcSignalMessage);
+              } else if (msg?.type === 'proctor:command') {
+                if (msg.action === 'warn' && msg.message) {
+                  showLiveBanner(`Message from Proctor: ${msg.message}`, 6000);
+                } else if (msg.action === 'terminate' && config.allowCreatorLiveTerminate) {
+                  terminatedByCreatorRef.current = true;
+                  setExamLockedMessage('Session terminated live by the quiz creator.');
+                  finalizeSubmissionRef.current(false);
+                }
+              }
+            } catch {}
+          };
+          ws.onerror = () => {};
+        } catch {}
+      }
+
+      // Register live proctoring session in Firestore (works on Netlify & cross-device)
       const sessionRef = doc(db, 'liveSessions', sid);
       const nowIso = new Date().toISOString();
       try {
         await setDoc(sessionRef, {
           sessionId: sid,
           quizId: quiz.id,
-          quizTitle: (quiz.title || 'Quiz').slice(0, 240),
+          quizTitle: safeQuizTitle,
           ownerId: quiz.ownerId,
-          candidateName: (candidateName.trim() || 'Candidate').slice(0, 160),
-          candidateEmail: (candidateEmail.trim() || 'candidate@frostquiz.local').slice(0, 200),
+          candidateName: safeName,
+          candidateEmail: safeEmail,
           startedAt: nowIso,
           lastHeartbeatAt: nowIso,
           currentQuestionIndex: 0,
-          totalQuestions: pool.length,
+          totalQuestions: safeTotalQ,
           elapsedSeconds: 0,
           warningsCount: 0,
           warnings: [],
@@ -1005,6 +1136,28 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
           updatedAt: serverTimestamp(),
         });
         liveSessionActiveRef.current = true;
+
+        rtcPublisherRef.current?.stop();
+        rtcPublisherRef.current = new CandidateProctorRtcPublisher({
+          sessionId: sid,
+          quizId: quiz.id,
+          ownerId: quiz.ownerId,
+          getStream: getRtcStreamForKind,
+          onConnectionChange: (kind, connected) => {
+            if (kind === 'face') {
+              rtcFaceConnectedRef.current = connected;
+              setRtcFaceLive(connected);
+            } else {
+              rtcScreenConnectedRef.current = connected;
+            }
+          },
+          sendWs: (msg) => {
+            if (proctorWsRef.current?.readyState === WebSocket.OPEN) {
+              proctorWsRef.current.send(JSON.stringify(msg));
+            }
+          },
+        });
+
         const unsub = onSnapshot(
           sessionRef,
           (snap) => {
@@ -1016,6 +1169,7 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
               if (data.commandAction === 'warn' && data.commandMessage) {
                 showLiveBanner(`Message from Proctor: ${data.commandMessage}`, 6000);
               } else if (data.commandAction === 'terminate' && config.allowCreatorLiveTerminate) {
+                terminatedByCreatorRef.current = true;
                 setExamLockedMessage('Session terminated live by the quiz creator.');
                 finalizeSubmissionRef.current(false);
               }
@@ -1025,10 +1179,27 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
         );
         liveUnsubRef.current = unsub;
       } catch (err) {
-        console.warn('Live proctor session registration note (ensure quiz is saved first):', err);
+        console.warn('Live proctor session registration warning:', err);
+        showLiveBanner(
+          'Live proctoring cloud sync failed — save/publish the quiz first so live video can connect.',
+          7000
+        );
+      }
+
+      if (!camOk && config.requireWebcam) {
+        showLiveBanner(
+          'Camera access was not granted. Click "Enable" in the bottom-right proctor widget to start live face video.',
+          6500
+        );
+      } else if (!scrOk && config.requireScreenShare && Boolean(navigator.mediaDevices?.getDisplayMedia)) {
+        showLiveBanner(
+          'Screen share was skipped. Click "Share" in the proctor widget to stream your screen.',
+          5500
+        );
       }
     }
 
+    examStartedAtMsRef.current = Date.now();
     setPhase('exam');
     } finally {
       setStartingExam(false);
@@ -1036,7 +1207,6 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
   };
 
   const pushLiveFrameNow = useCallback(() => {
-    if (!liveSessionActiveRef.current) return;
     const faceFrame = captureFrame(faceVideoRef.current, 240, 0.45);
     let screenFrame = captureFrame(screenVideoRef.current, 360, 0.45);
     if (!screenFrame) {
@@ -1047,9 +1217,26 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
         warningsRef.current.length
       );
     }
+
+    if (proctorWsRef.current?.readyState === WebSocket.OPEN) {
+      try {
+        proctorWsRef.current.send(
+          JSON.stringify({
+            type: 'student:frame',
+            currentQuestionIndex: Math.max(0, Math.floor(currentPageRef.current)),
+            elapsedSeconds: Math.max(0, Math.floor(elapsedRef.current)),
+            ...(faceFrame ? { faceFrame } : {}),
+            ...(screenFrame ? { screenFrame } : {}),
+          })
+        );
+      } catch {}
+    }
+
+    if (!liveSessionActiveRef.current) return;
+    lastFallbackFramePushAtRef.current = Date.now();
     updateDoc(doc(db, 'liveSessions', sessionIdRef.current), {
-      currentQuestionIndex: currentPageRef.current,
-      elapsedSeconds: elapsedRef.current,
+      currentQuestionIndex: Math.max(0, Math.floor(currentPageRef.current)),
+      elapsedSeconds: Math.max(0, Math.floor(elapsedRef.current)),
       ...(faceFrame && faceFrame.length < 200_000 ? { latestFaceFrame: faceFrame } : {}),
       ...(screenFrame && screenFrame.length < 300_000 ? { latestScreenFrame: screenFrame } : {}),
       lastHeartbeatAt: new Date().toISOString(),
@@ -1070,7 +1257,7 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
     }
   }, [phase, faceReady, screenReady]);
 
-  // Live proctoring periodic heartbeat & frame broadcast to creator
+  // Live proctoring periodic heartbeat, WebRTC fallback relay, & telemetry sync
   useEffect(() => {
     if (phase !== 'exam' || !config.proctoringEnabled) return;
     const intervalMs = Math.max(2, config.liveStreamIntervalSec || 4) * 1000;
@@ -1083,12 +1270,20 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
         uploadEvidenceSnapshot('screen', 'Exam Start Screen Display');
       }
       pushLiveFrameNow();
-    }, 1500);
+    }, 1000);
 
-    const timer = setInterval(() => {
-      if (liveSessionActiveRef.current) {
-        const faceFrame = captureFrame(faceVideoRef.current, 240, 0.45);
-        let screenFrame = captureFrame(screenVideoRef.current, 360, 0.45);
+    // Fast WebSocket frame pump (1s) ONLY while WebRTC P2P is connecting or on strict firewall fallback
+    const wsRelayTimer = setInterval(() => {
+      if (proctorWsRef.current?.readyState !== WebSocket.OPEN) return;
+      if (rtcFaceConnectedRef.current && (rtcScreenConnectedRef.current || !screenStreamRef.current)) {
+        return;
+      }
+      const faceFrame = !rtcFaceConnectedRef.current
+        ? captureFrame(faceVideoRef.current, 260, 0.5)
+        : null;
+      let screenFrame: string | null = null;
+      if (!rtcScreenConnectedRef.current) {
+        screenFrame = captureFrame(screenVideoRef.current, 380, 0.45);
         if (!screenFrame) {
           screenFrame = generateTelemetryScreenFrame(
             currentPageRef.current,
@@ -1097,19 +1292,57 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
             warningsRef.current.length
           );
         }
-        updateDoc(doc(db, 'liveSessions', sessionIdRef.current), {
-          currentQuestionIndex: currentPageRef.current,
-          elapsedSeconds: elapsedRef.current,
-          ...(faceFrame && faceFrame.length < 200_000 ? { latestFaceFrame: faceFrame } : {}),
-          ...(screenFrame && screenFrame.length < 300_000 ? { latestScreenFrame: screenFrame } : {}),
-          lastHeartbeatAt: new Date().toISOString(),
-          updatedAt: serverTimestamp(),
-        }).catch(() => {});
       }
+      try {
+        proctorWsRef.current.send(
+          JSON.stringify({
+            type: 'student:frame',
+            currentQuestionIndex: Math.max(0, Math.floor(currentPageRef.current)),
+            elapsedSeconds: Math.max(0, Math.floor(elapsedRef.current)),
+            ...(faceFrame ? { faceFrame } : {}),
+            ...(screenFrame ? { screenFrame } : {}),
+          })
+        );
+      } catch {}
+    }, 1000);
+
+    const timer = setInterval(() => {
+      if (!liveSessionActiveRef.current) return;
+      const now = Date.now();
+      const shouldIncludeSnapshots =
+        !rtcFaceConnectedRef.current ||
+        (!rtcScreenConnectedRef.current && !screenStreamRef.current) ||
+        now - lastFallbackFramePushAtRef.current >= 20_000;
+
+      let faceFrame: string | null = null;
+      let screenFrame: string | null = null;
+      if (shouldIncludeSnapshots) {
+        lastFallbackFramePushAtRef.current = now;
+        faceFrame = captureFrame(faceVideoRef.current, 240, 0.45);
+        screenFrame = captureFrame(screenVideoRef.current, 360, 0.45);
+        if (!screenFrame) {
+          screenFrame = generateTelemetryScreenFrame(
+            currentPageRef.current,
+            activeQuestionsRef.current.length,
+            totalSecondsLeftRef.current,
+            warningsRef.current.length
+          );
+        }
+      }
+
+      updateDoc(doc(db, 'liveSessions', sessionIdRef.current), {
+        currentQuestionIndex: Math.max(0, Math.floor(currentPageRef.current)),
+        elapsedSeconds: Math.max(0, Math.floor(elapsedRef.current)),
+        ...(faceFrame && faceFrame.length < 200_000 ? { latestFaceFrame: faceFrame } : {}),
+        ...(screenFrame && screenFrame.length < 300_000 ? { latestScreenFrame: screenFrame } : {}),
+        lastHeartbeatAt: new Date().toISOString(),
+        updatedAt: serverTimestamp(),
+      }).catch(() => {});
     }, intervalMs);
 
     return () => {
       clearTimeout(initTimer);
+      clearInterval(wsRelayTimer);
       clearInterval(timer);
     };
   }, [phase, config.proctoringEnabled, config.liveStreamIntervalSec, pushLiveFrameNow]);
@@ -1183,14 +1416,14 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
           const chromaDiff = Math.max(r, g, b) - Math.min(r, g, b);
 
           if (
-            luma > 38 &&
-            cb >= 77 &&
-            cb <= 132 &&
-            cr >= 133 &&
-            cr <= 176 &&
-            r > 55 &&
-            r >= b &&
-            chromaDiff > 10
+            luma > 28 &&
+            cb >= 74 &&
+            cb <= 135 &&
+            cr >= 130 &&
+            cr <= 178 &&
+            r > 40 &&
+            r >= b * 0.85 &&
+            chromaDiff > 8
           ) {
             skinPixels++;
           }
@@ -1203,8 +1436,10 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
       const skinRatio = totalCenterPixels > 0 ? skinPixels / totalCenterPixels : 0;
 
       // Covered/black/blank lens fails immediately; otherwise confirm face presence via FaceDetector or skin-tone coverage
-      const cameraBlocked = meanY < 16 || stdY < 9;
-      const present = !cameraBlocked && (faceDetected || (stdY >= 11 && skinRatio >= 0.032));
+      const cameraBlocked = meanY < 14 || stdY < 8;
+      const present = !cameraBlocked && (faceDetected || (stdY >= 10 && skinRatio >= 0.025));
+
+      const warnAfterChecks = Math.max(3, Math.min(Number(config.maxFaceMissingSeconds) || 4, 30));
 
       if (present) {
         consecutiveMissingChecksRef.current = 0;
@@ -1213,6 +1448,8 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
         consecutiveMissingChecksRef.current += 1;
         if (consecutiveMissingChecksRef.current >= 2) {
           setFaceInFrame(false);
+        }
+        if (consecutiveMissingChecksRef.current >= warnAfterChecks) {
           const now = Date.now();
           if (now - lastFaceMissingWarnAtRef.current >= 10_000) {
             lastFaceMissingWarnAtRef.current = now;
@@ -1228,14 +1465,17 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
 
     const presenceTimer = setInterval(checkPresence, 1000);
     return () => clearInterval(presenceTimer);
-  }, [phase, config.proctoringEnabled, faceReady, logProctorWarning]);
+  }, [phase, config.proctoringEnabled, config.maxFaceMissingSeconds, faceReady, logProctorWarning]);
 
   // Browser proctoring event listeners (tab switch, blur/site visit, fullscreen exit, copy/paste, right-click, devtools)
   useEffect(() => {
     if (phase !== 'exam' || !config.proctoringEnabled) return;
 
+    const withinStartupGrace = () => Date.now() - examStartedAtMsRef.current < 2000;
+
     const onVisibilityChange = () => {
       if (document.hidden && config.detectTabSwitch) {
+        if (withinStartupGrace()) return;
         blurStartedAtRef.current = Date.now();
         logProctorWarning('tab_switch', 'Candidate switched away from the exam tab.', 'high');
       } else if (!document.hidden && blurStartedAtRef.current) {
@@ -1264,13 +1504,18 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
 
     const onWindowBlur = () => {
       if (!document.hidden && config.detectTabSwitch) {
+        if (withinStartupGrace()) return;
         blurStartedAtRef.current = Date.now();
         logProctorWarning('window_blur', 'Exam window lost focus (external app or site opened).', 'medium');
       }
     };
 
     const onFullscreenChange = () => {
-      if (config.detectFullscreenExit && !document.fullscreenElement) {
+      const active = Boolean(document.fullscreenElement);
+      setIsFullscreen(active);
+      if (active) {
+        enteredFullscreenRef.current = true;
+      } else if (config.detectFullscreenExit && enteredFullscreenRef.current && !withinStartupGrace()) {
         logProctorWarning('fullscreen_exit', 'Candidate exited fullscreen mode.', 'medium');
       }
     };
@@ -1855,15 +2100,32 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
           )}
         </header>
 
-        {/* Live Offline / Warning Banner */}
-        {(!isOnline || liveBanner || examLockedMessage) && (
-          <div className="sticky top-[60px] z-30 bg-red-600 text-white px-4 py-2 text-xs font-medium text-center flex items-center justify-center gap-2 shadow-md">
+        {/* Live Offline / Warning / Fullscreen Prompt Banner */}
+        {(!isOnline || liveBanner || examLockedMessage || (config.proctoringEnabled && config.detectFullscreenExit && !isFullscreen)) && (
+          <div className="sticky top-[60px] z-30 bg-red-600 text-white px-4 py-2 text-xs font-medium text-center flex flex-wrap items-center justify-center gap-2 shadow-md">
             {!isOnline ? <WifiOff className="w-4 h-4 shrink-0" /> : <AlertTriangle className="w-4 h-4 shrink-0" />}
             <span>
               {!isOnline
                 ? 'Connection lost. Internet is required to finish and submit your exam — answers remain safe on screen.'
-                : examLockedMessage || liveBanner}
+                : examLockedMessage || liveBanner || 'Fullscreen proctoring is enabled for this assessment.'}
             </span>
+            {config.proctoringEnabled && config.detectFullscreenExit && !isFullscreen && !examLockedMessage && (
+              <button
+                type="button"
+                onClick={() => {
+                  document.documentElement
+                    .requestFullscreen?.()
+                    .then(() => {
+                      enteredFullscreenRef.current = true;
+                      setIsFullscreen(true);
+                    })
+                    .catch(() => {});
+                }}
+                className="px-2.5 py-0.5 rounded bg-white text-red-700 font-semibold hover:bg-red-50 transition-colors"
+              >
+                Enter Fullscreen
+              </button>
+            )}
           </div>
         )}
 
@@ -1872,10 +2134,11 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
           <div className="fixed bottom-3 right-3 sm:bottom-4 sm:right-4 z-40 flex items-end gap-2">
             <video
               ref={screenVideoRef}
+              autoPlay
               muted
               playsInline
               onLoadedData={pushLiveFrameNow}
-              className="w-px h-px opacity-0 pointer-events-none fixed bottom-0 right-0"
+              className="fixed -left-[9999px] top-0 w-64 h-40 pointer-events-none"
             />
             <div
               className={`w-32 sm:w-40 rounded-xl overflow-hidden border bg-slate-900 shadow-lg transition-colors ${
@@ -1885,6 +2148,7 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
               <div className="relative">
                 <video
                   ref={faceVideoRef}
+                  autoPlay
                   muted
                   playsInline
                   onLoadedData={pushLiveFrameNow}
@@ -1896,7 +2160,7 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
                       faceInFrame ? 'bg-emerald-950/80 text-emerald-300' : 'bg-red-600 text-white'
                     }`}
                   >
-                    {faceInFrame ? 'In Frame' : 'Left Frame!'}
+                    {faceInFrame ? (rtcFaceLive ? 'LIVE' : 'In Frame') : 'Left Frame!'}
                   </span>
                 )}
               </div>

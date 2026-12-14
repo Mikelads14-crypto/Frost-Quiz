@@ -96,7 +96,7 @@ export const DEFAULT_QUIZ_CONFIG: QuizConfig = {
   maxProctorWarnings: 5,
   maxTabSwitches: 3,
   maxFullscreenExits: 2,
-  maxFaceMissingSeconds: 15,
+  maxFaceMissingSeconds: 4,
   maxAudioNoiseEvents: 5,
   actionOnProctorLimit: 'auto_submit',
   showWarningBannerToCandidate: true,
