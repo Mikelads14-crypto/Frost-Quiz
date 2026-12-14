@@ -166,6 +166,21 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidFrostChatUpdate(data, userId, chatId) {
+      return data.keys().hasAll(['title', 'modelId', 'messages', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'userId', 'userEmail', 'userDisplayName', 'title', 'modelId', 'messages', 'createdAt', 'updatedAt'])
+        && (!('id' in data) || data.id == chatId)
+        && (!('userId' in data) || (data.userId == request.auth.uid && data.userId == userId))
+        && (!('userEmail' in data) || isValidString(data.userEmail, 200))
+        && (!('userDisplayName' in data) || isValidString(data.userDisplayName, 120))
+        && isValidNonEmptyString(data.title, 200)
+        && data.modelId in ['glace-1.0', 'sub-zero-0.5', 'frost-1.5', 'cool-2.0']
+        && data.messages is list
+        && data.messages.size() <= 200
+        && (data.messages.size() == 0 || data.messages[0] is map)
+        && data.updatedAt is timestamp;
+    }
+
     function isValidQuizLink(data, code) {
       return data.keys().hasAll(['code', 'quizId', 'ownerId', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['code', 'quizId', 'ownerId', 'createdAt', 'updatedAt'])
@@ -298,10 +313,7 @@ service cloud.firestore {
           && isValidId(userId)
           && isValidId(chatId)
           && resource != null
-          && isValidFrostChat(incoming(), userId, chatId)
-          && incoming().id == existing().id
-          && incoming().userId == existing().userId
-          && incoming().createdAt == existing().createdAt
+          && isValidFrostChatUpdate(incoming(), userId, chatId)
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'modelId', 'messages', 'userEmail', 'userDisplayName', 'updatedAt']);
         allow delete: if (isOwner(userId) || isAdmin()) && isValidId(userId) && isValidId(chatId);
