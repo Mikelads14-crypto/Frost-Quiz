@@ -15,7 +15,9 @@ import {
   getModelQuotaForPlan,
 } from '../data/frostPlans';
 import { QUESTION_TYPES, createDefaultQuestion } from '../data/questionTypes';
-import { compressImageFile, generateSafeId, stripHtmlToText } from '../utils/sanitize';
+import { compressImageFile, generateSafeId } from '../utils/sanitize';
+import { convertInlineMarkdownToHtml, renderRichHtmlWithMath } from '../utils/aiTextFormat';
+import { FrostMarkdown } from './FrostMarkdown';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import {
   Send,
@@ -35,6 +37,9 @@ import {
   Crown,
   ChevronDown,
   ChevronUp,
+  Copy,
+  Check,
+  Sigma,
 } from 'lucide-react';
 
 interface FrostAIViewProps {
@@ -121,6 +126,7 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
   const [createImageToggle, setCreateImageToggle] = useState(false);
   const [sending, setSending] = useState(false);
   const [chatError, setChatError] = useState<string | null>(null);
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const chatEndRef = useRef<HTMLDivElement>(null);
 
   // Quiz generator state
@@ -450,7 +456,7 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
           Array.isArray(raw.options) && raw.options.length > 0
             ? raw.options.map((o: any, idx: number) => ({
                 id: generateSafeId('opt'),
-                html: o.text || o.html || `Option ${idx + 1}`,
+                html: convertInlineMarkdownToHtml(o.text || o.html || `Option ${idx + 1}`),
                 isCorrect: Boolean(o.isCorrect),
                 ...(o.matchTarget !== undefined ? { matchTarget: String(o.matchTarget) } : {}),
                 ...(o.categoryBucket !== undefined ? { categoryBucket: String(o.categoryBucket) } : {}),
@@ -473,8 +479,8 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
 
         return {
           ...base,
-          promptHtml: raw.promptHtml || base.promptHtml,
-          correctionHtml: raw.correctionHtml || base.correctionHtml,
+          promptHtml: convertInlineMarkdownToHtml(raw.promptHtml || base.promptHtml),
+          correctionHtml: convertInlineMarkdownToHtml(raw.correctionHtml || base.correctionHtml),
           points: Number(raw.points) || genPoints,
           difficulty: ['easy', 'medium', 'hard'].includes(raw.difficulty) ? raw.difficulty : 'medium',
           options: mappedOptions,
@@ -778,8 +784,8 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 w-full pt-2">
                     {[
                       'Build a focused 7-day study & daily routine schedule',
-                      'Solve a tricky math or science problem step-by-step',
-                      'Draft a clear, professional parent-teacher or team email',
+                      'Solve 3x^2 - 12x + 9 = 0 step-by-step with the quadratic formula',
+                      'Balance the chemical equation: Fe + O2 -> Fe2O3',
                       'Create an illustration of the water cycle',
                     ].map((sample) => (
                       <button
@@ -800,14 +806,39 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
                     className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}
                   >
                     <div
-                      className={`max-w-[82%] rounded-2xl px-4 py-3 space-y-2.5 text-sm leading-relaxed ${
+                      className={`max-w-[85%] rounded-2xl px-4 py-3 space-y-2.5 text-sm leading-relaxed ${
                         m.role === 'user'
                           ? 'bg-sky-600 text-white shadow-sm shadow-sky-600/20'
                           : 'fq-frost-soft text-slate-800 dark:text-slate-100'
                       }`}
                     >
-                      <div className="text-[11px] opacity-75">
-                        {m.role === 'user' ? 'You' : `Frost AI · ${m.modelId}`}
+                      <div className="flex items-center justify-between gap-3 text-[11px] opacity-75">
+                        <span>{m.role === 'user' ? 'You' : `Frost AI · ${m.modelId}`}</span>
+                        {m.role !== 'user' && m.text && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              navigator.clipboard?.writeText(m.text).then(() => {
+                                setCopiedMsgId(m.id);
+                                setTimeout(() => setCopiedMsgId((prev) => (prev === m.id ? null : prev)), 1500);
+                              }).catch(() => {});
+                            }}
+                            title="Copy response"
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-slate-200/60 dark:hover:bg-slate-700/60 transition-colors"
+                          >
+                            {copiedMsgId === m.id ? (
+                              <>
+                                <Check className="w-3 h-3 text-emerald-500" />
+                                <span className="text-[10px]">Copied</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3 h-3" />
+                                <span className="text-[10px]">Copy</span>
+                              </>
+                            )}
+                          </button>
+                        )}
                       </div>
                       {m.attachedImages && m.attachedImages.length > 0 && (
                         <div className="flex flex-wrap gap-2">
@@ -822,7 +853,7 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
                           ))}
                         </div>
                       )}
-                      <div className="whitespace-pre-wrap">{m.text}</div>
+                      <FrostMarkdown text={m.text} isUser={m.role === 'user'} />
                       {m.generatedImage && (
                         <div className="space-y-2 pt-1">
                           <img
@@ -912,6 +943,19 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
                     onChange={(e) => handleAttachImages(e.target.files, setChatImages)}
                   />
                 </label>
+
+                <button
+                  type="button"
+                  title="Insert LaTeX equation ($...$)"
+                  onClick={() =>
+                    setPromptInput((prev) =>
+                      prev ? `${prev}${prev.endsWith(' ') ? '' : ' '}$ $` : '$ $'
+                    )
+                  }
+                  className="min-h-[42px] min-w-[42px] flex items-center justify-center p-2.5 text-slate-600 dark:text-slate-300 hover:bg-white/80 dark:hover:bg-slate-800/70 rounded-xl shrink-0 transition-colors"
+                >
+                  <Sigma className="w-4 h-4" />
+                </button>
 
                 {(currentModelSpec.canGenerateImages || isAdmin || currentUsage?.unlimited) && (
                   <button
@@ -1256,14 +1300,19 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
                         </span>
                         <span className="font-mono tabular-nums">{q.points} pts</span>
                       </div>
-                      <p className="text-sm font-medium text-slate-900 dark:text-white">
-                        {stripHtmlToText(q.promptHtml)}
-                      </p>
+                      <div
+                        className="fq-rich-content text-sm font-medium text-slate-900 dark:text-white"
+                        dangerouslySetInnerHTML={{ __html: renderRichHtmlWithMath(q.promptHtml) }}
+                      />
                       {q.options.length > 0 && (
                         <ul className="space-y-1 pl-4 text-xs text-slate-600 dark:text-slate-300 list-disc">
                           {q.options.map((o) => (
                             <li key={o.id} className={o.isCorrect ? 'font-semibold text-emerald-700 dark:text-emerald-400' : ''}>
-                              {stripHtmlToText(o.html)} {o.isCorrect ? '(Correct)' : ''}
+                              <span
+                                className="fq-rich-content inline"
+                                dangerouslySetInnerHTML={{ __html: renderRichHtmlWithMath(o.html) }}
+                              />{' '}
+                              {o.isCorrect ? '(Correct)' : ''}
                             </li>
                           ))}
                         </ul>
@@ -1272,6 +1321,12 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
                         <div className="text-xs text-emerald-700 dark:text-emerald-400">
                           Expected: {q.acceptedAnswers.join(', ')}
                         </div>
+                      )}
+                      {q.correctionHtml && (
+                        <div
+                          className="fq-rich-content text-xs text-slate-500 dark:text-slate-400 pt-1.5 border-t border-slate-200/60 dark:border-slate-800/60"
+                          dangerouslySetInnerHTML={{ __html: renderRichHtmlWithMath(q.correctionHtml) }}
+                        />
                       )}
                     </div>
                   ))}

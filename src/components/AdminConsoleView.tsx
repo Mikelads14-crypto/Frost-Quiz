@@ -3,6 +3,7 @@ import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { auth, db } from '../firebase';
 import { FrostChatThread, FrostModelId, UserPlan, UserProfileRecord } from '../types';
 import { normalizeUserPlan } from '../data/frostPlans';
+import { FrostMarkdown } from './FrostMarkdown';
 import {
   ShieldCheck,
   Search,
@@ -520,7 +521,7 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
                               className="max-h-60 rounded-lg border border-slate-200/70 bg-white"
                             />
                           )}
-                          <div className="whitespace-pre-wrap">{m.text}</div>
+                          <FrostMarkdown text={m.text} isUser={m.role === 'user'} />
                         </div>
                       </div>
                     ))

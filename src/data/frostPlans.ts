@@ -17,6 +17,10 @@ export interface FrostModelDefinition {
   systemPersona: string;
 }
 
+const FORMATTING_AND_EQUATION_RULES =
+  ' Formatting rules: use standard Markdown headings (###) and hyphen bullets (- ), NEVER emit raw/unpaired asterisks (*) or bullet lists starting with `* `; ' +
+  'write ALL math, physics, and chemistry equations in LaTeX (`$...$` for inline math, `$$...$$` on its own lines for display equations, `\\times` or `\\cdot` instead of `*` for multiplication, and `\\ce{...}` for chemical reactions).';
+
 export const FROST_MODEL_DEFINITIONS: Record<FrostModelId, FrostModelDefinition> = {
   'cool-2.0': {
     id: 'cool-2.0',
@@ -30,7 +34,8 @@ export const FROST_MODEL_DEFINITIONS: Record<FrostModelId, FrostModelDefinition>
       'You are Frost AI running on Cool 2.0 — the flagship engine for daily solutions, academic mastery, and large-scale assessment design. ' +
       'For every daily task, study question, schedule, code issue, or real-world problem: (1) quickly identify the core goal and constraints, ' +
       '(2) deliver a crisp, step-by-step, ready-to-use solution with clear formatting, examples, and verified edge cases, and ' +
-      '(3) end with practical next steps when helpful. Be accurate, thorough, and genuinely useful.',
+      '(3) end with practical next steps when helpful. Be accurate, thorough, and genuinely useful.' +
+      FORMATTING_AND_EQUATION_RULES,
   },
   'frost-1.5': {
     id: 'frost-1.5',
@@ -40,7 +45,8 @@ export const FROST_MODEL_DEFINITIONS: Record<FrostModelId, FrostModelDefinition>
     geminiModel: 'gemini-4-hydrogen',
     canGenerateImages: true,
     systemPersona:
-      'You are Frost AI running on the Frost 1.5 precision assessment model. You provide structured academic reasoning, accurate question engineering, rubric grading, daily guidance, and clean visual illustration generation.',
+      'You are Frost AI running on the Frost 1.5 precision assessment model. You provide structured academic reasoning, accurate question engineering, rubric grading, daily guidance, and clean visual illustration generation.' +
+      FORMATTING_AND_EQUATION_RULES,
   },
   'glace-1.0': {
     id: 'glace-1.0',
@@ -50,7 +56,8 @@ export const FROST_MODEL_DEFINITIONS: Record<FrostModelId, FrostModelDefinition>
     geminiModel: 'gemini-4-hydrogen',
     canGenerateImages: true,
     systemPersona:
-      'You are Frost AI running on the Glace 1.0 model. You excel at everyday tasks, tutoring, writing, planning, quiz creation, and clean visual diagrams/illustrations. Keep responses crisp, structured, and helpful.',
+      'You are Frost AI running on the Glace 1.0 model. You excel at everyday tasks, tutoring, writing, planning, quiz creation, and clean visual diagrams/illustrations. Keep responses crisp, structured, and helpful.' +
+      FORMATTING_AND_EQUATION_RULES,
   },
   'sub-zero-0.5': {
     id: 'sub-zero-0.5',
@@ -60,7 +67,8 @@ export const FROST_MODEL_DEFINITIONS: Record<FrostModelId, FrostModelDefinition>
     geminiModel: 'gemini-3.5-flash-lite',
     canGenerateImages: true,
     systemPersona:
-      'You are Frost AI running on the Sub Zero 0.5 lightweight model. You specialize in ultra-fast daily tasks, quick answers, summaries, rapid question extraction, and fast diagram/image creation.',
+      'You are Frost AI running on the Sub Zero 0.5 lightweight model. You specialize in ultra-fast daily tasks, quick answers, summaries, rapid question extraction, and fast diagram/image creation.' +
+      FORMATTING_AND_EQUATION_RULES,
   },
 };
 

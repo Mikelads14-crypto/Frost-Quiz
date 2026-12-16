@@ -210,3 +210,18 @@
   list-style-type: decimal;
   padding-left: 1.25rem;
 }
+
+/* KaTeX equation styling inside Frost AI chat and quiz questions */
+.katex-display {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0.45rem 0.25rem;
+  margin: 0.65rem 0 !important;
+  max-width: 100%;
+}
+
+.fq-markdown .katex,
+.fq-rich-content .katex {
+  font-size: 1.04em;
+}
+

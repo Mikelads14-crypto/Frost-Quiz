@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { QuizConfig, QuizQuestion } from '../types';
-import { compressImageFile, sanitizeRichHtml } from '../utils/sanitize';
+import { compressImageFile } from '../utils/sanitize';
+import { renderRichHtmlWithMath } from '../utils/aiTextFormat';
 import {
   ArrowUp,
   ArrowDown,
@@ -183,7 +184,7 @@ export const QuestionInteractive: React.FC<QuestionInteractiveProps> = ({
                     ? 'font-medium text-slate-900 dark:text-slate-100'
                     : 'text-slate-700 dark:text-slate-300 group-hover:text-slate-900 dark:group-hover:text-slate-100'
                 }`}
-                dangerouslySetInnerHTML={{ __html: sanitizeRichHtml(opt.html) }}
+                dangerouslySetInnerHTML={{ __html: renderRichHtmlWithMath(opt.html) }}
               />
             </label>
           );
@@ -230,7 +231,7 @@ export const QuestionInteractive: React.FC<QuestionInteractiveProps> = ({
                     ? 'font-medium text-slate-900 dark:text-slate-100'
                     : 'text-slate-700 dark:text-slate-300 group-hover:text-slate-900 dark:group-hover:text-slate-100'
                 }`}
-                dangerouslySetInnerHTML={{ __html: sanitizeRichHtml(opt.html) }}
+                dangerouslySetInnerHTML={{ __html: renderRichHtmlWithMath(opt.html) }}
               />
             </label>
           );
@@ -303,7 +304,7 @@ export const QuestionInteractive: React.FC<QuestionInteractiveProps> = ({
                       ? 'font-medium text-slate-900 dark:text-slate-100'
                       : 'text-slate-700 dark:text-slate-300 group-hover:text-slate-900 dark:group-hover:text-slate-100'
                   }`}
-                  dangerouslySetInnerHTML={{ __html: sanitizeRichHtml(opt.html) }}
+                  dangerouslySetInnerHTML={{ __html: renderRichHtmlWithMath(opt.html) }}
                 />
               </div>
             </label>
@@ -538,7 +539,7 @@ export const QuestionInteractive: React.FC<QuestionInteractiveProps> = ({
           >
             <div
               className="fq-rich-content text-sm font-medium flex-1"
-              dangerouslySetInnerHTML={{ __html: sanitizeRichHtml(opt.html) }}
+              dangerouslySetInnerHTML={{ __html: renderRichHtmlWithMath(opt.html) }}
             />
             <select
               disabled={disabled}
@@ -595,7 +596,7 @@ export const QuestionInteractive: React.FC<QuestionInteractiveProps> = ({
               </span>
               <div
                 className="fq-rich-content text-sm flex-1"
-                dangerouslySetInnerHTML={{ __html: sanitizeRichHtml(opt.html) }}
+                dangerouslySetInnerHTML={{ __html: renderRichHtmlWithMath(opt.html) }}
               />
               {!disabled && (
                 <div className="flex items-center gap-1 shrink-0">
@@ -639,7 +640,7 @@ export const QuestionInteractive: React.FC<QuestionInteractiveProps> = ({
           >
             <div
               className="fq-rich-content text-sm font-medium"
-              dangerouslySetInnerHTML={{ __html: sanitizeRichHtml(opt.html) }}
+              dangerouslySetInnerHTML={{ __html: renderRichHtmlWithMath(opt.html) }}
             />
             <select
               disabled={disabled}

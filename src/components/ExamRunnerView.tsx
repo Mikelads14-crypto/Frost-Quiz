@@ -18,7 +18,8 @@ import {
 import { doc, getDoc, onSnapshot, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import { auth, db } from '../firebase';
 import { QuestionInteractive } from './QuestionInteractive';
-import { generateSafeId, sanitizeRichHtml, sha256Hex, stripHtmlToText } from '../utils/sanitize';
+import { generateSafeId, sha256Hex, stripHtmlToText } from '../utils/sanitize';
+import { renderRichHtmlWithMath } from '../utils/aiTextFormat';
 import { checkActiveInternet, useOnlineStatus } from '../hooks/useOnlineStatus';
 import {
   flushPendingSubmissions,
@@ -2896,7 +2897,7 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
                     className={`fq-rich-content font-medium leading-relaxed ${
                       config.questionAlignment === 'center' ? 'text-center flex flex-col items-center' : ''
                     }`}
-                    dangerouslySetInnerHTML={{ __html: sanitizeRichHtml(q.promptHtml) }}
+                    dangerouslySetInnerHTML={{ __html: renderRichHtmlWithMath(q.promptHtml) }}
                   />
 
                   {/* Interactive Question Control */}
@@ -2952,7 +2953,7 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
                       {config.showDetailedExplanation && q.correctionHtml && (
                         <div
                           className="fq-rich-content text-xs opacity-90 pt-1 border-t border-current/15"
-                          dangerouslySetInnerHTML={{ __html: sanitizeRichHtml(q.correctionHtml) }}
+                          dangerouslySetInnerHTML={{ __html: renderRichHtmlWithMath(q.correctionHtml) }}
                         />
                       )}
                     </div>
@@ -3733,7 +3734,7 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
                       </div>
                       <div
                         className="fq-rich-content text-sm font-medium"
-                        dangerouslySetInnerHTML={{ __html: sanitizeRichHtml(q.promptHtml) }}
+                        dangerouslySetInnerHTML={{ __html: renderRichHtmlWithMath(q.promptHtml) }}
                       />
                       {config.showCorrectAnswerKey && (
                         <div className="text-xs opacity-85">
@@ -3744,7 +3745,7 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
                         <div
                           style={{ borderColor: subtleThemeBorder }}
                           className="fq-rich-content text-xs opacity-85 pt-2 border-t"
-                          dangerouslySetInnerHTML={{ __html: sanitizeRichHtml(q.correctionHtml) }}
+                          dangerouslySetInnerHTML={{ __html: renderRichHtmlWithMath(q.correctionHtml) }}
                         />
                       )}
                     </div>

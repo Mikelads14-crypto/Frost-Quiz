@@ -856,11 +856,11 @@ Allowed question types to use (distribute cleanly across these): ${allowedTypes.
 Difficulty: ${difficulty}. Default points per question: ${defaultPoints}.
 Rules for each question object:
 - "type": MUST be one of [${allowedTypes.join(', ')}].
-- "promptHtml": Clear HTML question text (supports <b>, <i>, <sup>, <sub> for math/chemistry formulas).
-- "correctionHtml": Detailed step-by-step explanation/correction shown to the candidate.
+- "promptHtml": Clear HTML question text (supports <b>, <i>, <sup>, <sub> and LaTeX equations wrapped in $...$ or $$...$$; NEVER emit raw Markdown asterisks like ** or *).
+- "correctionHtml": Detailed step-by-step explanation/correction shown to the candidate (use <b>, <i>, and LaTeX $...$ / $$...$$ for math/chemistry steps; no raw Markdown asterisks).
 - "points": number (can be decimal like 1.5 or ${defaultPoints}).
 - "difficulty": "easy" | "medium" | "hard".
-- "options": For choice/matching/ordering/categorization types, provide 2 to 5 options with { "text", "isCorrect", "matchTarget", "categoryBucket" }. For multiple_choice/true_false/yes_no/dropdown/image_choice, exactly 1 option has isCorrect=true. For multiple_select, 1-3 options have isCorrect=true.
+- "options": For choice/matching/ordering/categorization types, provide 2 to 5 options with { "text", "isCorrect", "matchTarget", "categoryBucket" } (use clean text or $...$ LaTeX equations, no raw ** asterisks). For multiple_choice/true_false/yes_no/dropdown/image_choice, exactly 1 option has isCorrect=true. For multiple_select, 1-3 options have isCorrect=true.
 - "acceptedAnswers": For short_answer, fill_blank, sentence_correction, acronym_expansion, translation, math_equation, chemical_formula, provide array of 1-3 accepted answers.
 - "numericAnswer": For numeric_input, slider_value, unit_conversion, provide the exact number.
 - "unitExpected": For unit_conversion, provide expected unit string (e.g. "m/s", "km", "kg").
