@@ -795,47 +795,280 @@ export function getExpectedAnswerPreview(q: QuizQuestion): string {
     case 'yes_no':
     case 'dropdown':
     case 'image_choice':
-    case 'likert_scale':
-      return q.options
-        .filter((o) => o.isCorrect)
-        .map((o) => stripHtmlToText(o.html))
-        .join(', ');
+    case 'likert_scale': {
+      const correctOpts = q.options.filter((o) => Boolean(o.isCorrect));
+      if (correctOpts.length > 0) {
+        return correctOpts.map((o) => stripHtmlToText(o.html) || 'Option').join(', ');
+      }
+      if (Array.isArray(q.acceptedAnswers) && q.acceptedAnswers.length > 0) {
+        return q.acceptedAnswers.join(', ');
+      }
+      return stripHtmlToText(q.correctionHtml) || 'Correct option';
+    }
+
     case 'short_answer':
-    case 'fill_blank':
-    case 'cloze_dropdown':
     case 'sentence_correction':
-    case 'word_bank':
     case 'acronym_expansion':
     case 'translation':
     case 'math_equation':
-    case 'chemical_formula':
-      return (q.acceptedAnswers || []).join(' | ');
+    case 'chemical_formula': {
+      if (Array.isArray(q.acceptedAnswers) && q.acceptedAnswers.length > 0) {
+        return q.acceptedAnswers.filter(Boolean).join(' | ');
+      }
+      return stripHtmlToText(q.correctionHtml) || 'Expected solution';
+    }
+
+    case 'fill_blank':
+    case 'cloze_dropdown':
+    case 'word_bank': {
+      if (Array.isArray(q.acceptedAnswers) && q.acceptedAnswers.length > 0) {
+        return q.acceptedAnswers.map((a, i) => `[Blank ${i + 1}]: ${a}`).join('; ');
+      }
+      return stripHtmlToText(q.correctionHtml) || 'Expected fill-in answers';
+    }
+
     case 'numeric_input':
     case 'slider_value':
     case 'nps_scale':
-      return `${q.numericAnswer ?? 0} (±${q.numericTolerance ?? 0})`;
+      return `${q.numericAnswer ?? 0}${q.numericTolerance ? ` (±${q.numericTolerance})` : ''}`;
+
     case 'unit_conversion':
-      return `${q.numericAnswer ?? 0} ${q.unitExpected ?? ''}`;
+      return `${q.numericAnswer ?? 0} ${q.unitExpected || ''}`.trim();
+
     case 'fraction_ratio':
       return `${q.fractionNumerator ?? 1}/${q.fractionDenominator ?? 1}`;
+
     case 'date_time':
-      return q.expectedDate || '';
+      return q.expectedDate || 'Valid date/time';
+
     case 'matching':
-      return q.options.map((o) => `${stripHtmlToText(o.html)} → ${o.matchTarget}`).join('; ');
+      return q.options
+        .map((o) => `${stripHtmlToText(o.html)} → ${o.matchTarget || '(Match target)'}`)
+        .join('; ');
+
     case 'ordering':
     case 'ranking_priority':
-    case 'timeline_placement':
-      return q.options.map((o, i) => `${i + 1}. ${stripHtmlToText(o.html)}`).join(' → ');
+    case 'timeline_placement': {
+      const sorted = [...q.options].sort((a, b) => (a.orderIndex ?? 0) - (b.orderIndex ?? 0));
+      return sorted.map((o, i) => `${i + 1}. ${stripHtmlToText(o.html)}`).join(' → ');
+    }
+
     case 'categorization':
-      return q.options.map((o) => `${stripHtmlToText(o.html)} (${o.categoryBucket})`).join('; ');
+      return q.options
+        .map((o) => `${stripHtmlToText(o.html)} → [${o.categoryBucket || 'Category'}]`)
+        .join('; ');
+
+    case 'matrix_single':
+    case 'matrix_multi': {
+      if (q.matrixCorrect && typeof q.matrixCorrect === 'object') {
+        const rows = Object.entries(q.matrixCorrect);
+        if (rows.length > 0) {
+          return rows
+            .map(([r, c]) => `${r}: ${Array.isArray(c) ? c.join(', ') : c}`)
+            .join('; ');
+        }
+      }
+      return stripHtmlToText(q.correctionHtml) || 'Correct matrix mapping';
+    }
+
+    case 'hotspot_image':
+    case 'image_labeling':
+      if (Array.isArray(q.hotspots) && q.hotspots.length > 0) {
+        return q.hotspots.map((h) => `${h.label || 'Target'} (${h.x}%, ${h.y}%)`).join('; ');
+      }
+      return stripHtmlToText(q.correctionHtml) || 'Designated image region';
+
+    case 'case_study_multi':
+      if (Array.isArray(q.subQuestions) && q.subQuestions.length > 0) {
+        return q.subQuestions
+          .map((sq, i) => `Part ${i + 1}: ${sq.expectedAnswer || 'Completed'}`)
+          .join('; ');
+      }
+      return stripHtmlToText(q.correctionHtml) || 'Multi-part response';
+
     case 'color_picker':
-      return q.targetColorHex || '';
+      return q.targetColorHex ? `${q.targetColorHex.toUpperCase()} (within tolerance)` : '#000000';
+
     case 'star_rating':
       return `${q.expectedStars ?? 5} / ${q.maxStars ?? 5} stars`;
+
     case 'code_editor':
     case 'sql_query':
-      return `Keywords: ${(q.expectedCodeKeywords || []).join(', ')}`;
+      if (Array.isArray(q.acceptedAnswers) && q.acceptedAnswers.length > 0) {
+        return q.acceptedAnswers.join(' | ');
+      }
+      if (Array.isArray(q.expectedCodeKeywords) && q.expectedCodeKeywords.length > 0) {
+        return `Required keywords: ${q.expectedCodeKeywords.join(', ')}`;
+      }
+      return stripHtmlToText(q.correctionHtml) || 'Accurate executable code implementation';
+
+    case 'long_essay':
+    case 'drawing_canvas':
+    case 'file_upload':
+    case 'audio_response':
+      return stripHtmlToText(q.correctionHtml) || 'Subjective response evaluated by teacher or Frost AI rubric';
+
     default:
-      return stripHtmlToText(q.correctionHtml) || 'Manual / Frost AI Review';
+      return stripHtmlToText(q.correctionHtml) || 'Correct answer';
   }
 }
+
+export function getUserAnswerPreview(q: QuizQuestion, answer: any): string {
+  if (isEmptyAnswer(answer)) {
+    return '(No answer provided)';
+  }
+
+  switch (q.type) {
+    case 'multiple_choice':
+    case 'true_false':
+    case 'yes_no':
+    case 'dropdown':
+    case 'image_choice':
+    case 'likert_scale': {
+      if (typeof answer === 'string') {
+        const opt = q.options.find((o) => o.id === answer);
+        if (opt) {
+          return stripHtmlToText(opt.html) || 'Selected option';
+        }
+        const optByText = q.options.find((o) => stripHtmlToText(o.html) === answer);
+        if (optByText) {
+          return stripHtmlToText(optByText.html);
+        }
+        return answer;
+      }
+      return String(answer);
+    }
+
+    case 'multiple_select': {
+      const selectedIds: string[] = Array.isArray(answer) ? answer : [String(answer)];
+      if (selectedIds.length === 0) return '(No answer provided)';
+      const labels = selectedIds.map((id) => {
+        const opt = q.options.find((o) => o.id === id);
+        return opt ? stripHtmlToText(opt.html) : id;
+      });
+      return labels.join(', ');
+    }
+
+    case 'matching': {
+      if (typeof answer === 'object' && answer !== null) {
+        return Object.entries(answer)
+          .map(([optId, target]) => {
+            const opt = q.options.find((o) => o.id === optId);
+            const source = opt ? stripHtmlToText(opt.html) : optId;
+            return `${source} → ${target || '(Empty)'}`;
+          })
+          .join('; ');
+      }
+      return String(answer);
+    }
+
+    case 'ordering':
+    case 'ranking_priority':
+    case 'timeline_placement': {
+      if (Array.isArray(answer)) {
+        return answer
+          .map((optId, idx) => {
+            const opt = q.options.find((o) => o.id === optId);
+            const label = opt ? stripHtmlToText(opt.html) : optId;
+            return `${idx + 1}. ${label}`;
+          })
+          .join(' → ');
+      }
+      return String(answer);
+    }
+
+    case 'categorization': {
+      if (typeof answer === 'object' && answer !== null) {
+        return Object.entries(answer)
+          .map(([optId, bucket]) => {
+            const opt = q.options.find((o) => o.id === optId);
+            const label = opt ? stripHtmlToText(opt.html) : optId;
+            return `${label} → [${bucket || 'None'}]`;
+          })
+          .join('; ');
+      }
+      return String(answer);
+    }
+
+    case 'matrix_single':
+    case 'matrix_multi': {
+      if (typeof answer === 'object' && answer !== null) {
+        return Object.entries(answer)
+          .map(([row, col]) => {
+            const val = Array.isArray(col) ? col.join(', ') : col;
+            return `${row}: ${val || '(Empty)'}`;
+          })
+          .join('; ');
+      }
+      return String(answer);
+    }
+
+    case 'unit_conversion': {
+      if (typeof answer === 'object' && answer !== null) {
+        return `${answer.value ?? ''} ${answer.unit ?? ''}`.trim() || '(No answer provided)';
+      }
+      return String(answer);
+    }
+
+    case 'fraction_ratio': {
+      if (typeof answer === 'object' && answer !== null) {
+        return `${answer.numerator ?? ''}/${answer.denominator ?? ''}`;
+      }
+      return String(answer);
+    }
+
+    case 'fill_blank':
+    case 'cloze_dropdown':
+    case 'word_bank': {
+      if (Array.isArray(answer)) {
+        return answer.map((a, i) => `[Blank ${i + 1}]: ${a || '(Empty)'}`).join('; ');
+      }
+      return String(answer);
+    }
+
+    case 'drawing_canvas': {
+      if (typeof answer === 'string' && answer.startsWith('data:image')) {
+        return '[Submitted Drawing / Sketch]';
+      }
+      return String(answer);
+    }
+
+    case 'file_upload': {
+      if (typeof answer === 'object' && answer !== null) {
+        return (answer as any).name || (answer as any).fileName || '[Uploaded File]';
+      }
+      if (typeof answer === 'string' && answer.startsWith('data:')) {
+        return '[Uploaded File Data]';
+      }
+      return String(answer);
+    }
+
+    case 'audio_response': {
+      return '[Submitted Audio Recording]';
+    }
+
+    case 'hotspot_image':
+    case 'image_labeling': {
+      if (typeof answer === 'object' && answer !== null && 'x' in answer && 'y' in answer) {
+        return `Selected (${Math.round((answer as any).x)}%, ${Math.round((answer as any).y)}%)`;
+      }
+      return String(answer);
+    }
+
+    case 'case_study_multi': {
+      if (typeof answer === 'object' && answer !== null) {
+        return Object.entries(answer)
+          .map(([k, v], i) => `Part ${i + 1}: ${v || '(Empty)'}`)
+          .join('; ');
+      }
+      return String(answer);
+    }
+
+    default:
+      if (typeof answer === 'object' && answer !== null) {
+        return JSON.stringify(answer);
+      }
+      return String(answer);
+  }
+}
+

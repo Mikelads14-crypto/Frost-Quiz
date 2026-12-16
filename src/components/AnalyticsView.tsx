@@ -4,7 +4,11 @@ import {
   QuizDocument,
   SubmissionDocument,
 } from '../types';
-import { roundScoreValue } from '../data/questionTypes';
+import {
+  getExpectedAnswerPreview,
+  getUserAnswerPreview,
+  roundScoreValue,
+} from '../data/questionTypes';
 import { stripHtmlToText } from '../utils/sanitize';
 import { auth } from '../firebase';
 import {
@@ -757,14 +761,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
                       gradedBy: 'manual' as const,
                     };
                     const rawAns = inspectingSub.answers?.[q.id];
-                    const formattedAns =
-                      rawAns === undefined || rawAns === null || rawAns === ''
-                        ? '(No response)'
-                        : typeof rawAns === 'string'
-                        ? rawAns.startsWith('data:image')
-                          ? '[Canvas Drawing Image]'
-                          : rawAns
-                        : JSON.stringify(rawAns);
+                    const formattedAns = getUserAnswerPreview(q, rawAns);
 
                     return (
                       <div
@@ -822,9 +819,31 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
                         </div>
 
                         <div className="p-3 rounded-xl bg-white/55 dark:bg-slate-950/55 border border-slate-200/50 dark:border-slate-800/60 text-xs text-slate-700 dark:text-slate-300 space-y-2">
-                          <div>
-                            <strong>Candidate Response:</strong> {formattedAns}
+                          <div className="flex flex-wrap items-baseline gap-1.5">
+                            <strong>Candidate Response:</strong>{' '}
+                            <span
+                              className={`font-medium ${
+                                g.isCorrect
+                                  ? 'text-emerald-700 dark:text-emerald-400'
+                                  : g.isPartial
+                                  ? 'text-amber-700 dark:text-amber-400'
+                                  : 'text-red-700 dark:text-red-400'
+                              }`}
+                            >
+                              {formattedAns}
+                            </span>
                           </div>
+                          <div className="flex flex-wrap items-baseline gap-1.5">
+                            <strong>Correct Answer / Key:</strong>{' '}
+                            <span className="font-medium text-emerald-700 dark:text-emerald-400">
+                              {getExpectedAnswerPreview(q)}
+                            </span>
+                          </div>
+                          {q.correctionHtml && (
+                            <div className="text-[11px] opacity-85 pt-1.5 border-t border-slate-200/50 dark:border-slate-800/50">
+                              <strong>Explanation / Solution:</strong> {stripHtmlToText(q.correctionHtml)}
+                            </div>
+                          )}
                           {typeof rawAns === 'string' && rawAns.startsWith('data:image') && (
                             <img
                               src={rawAns}

@@ -11,6 +11,7 @@ import {
 } from '../types';
 import {
   getExpectedAnswerPreview,
+  getUserAnswerPreview,
   gradeQuestionAuto,
   isEmptyAnswer,
   roundScoreValue,
@@ -2945,9 +2946,29 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
                           {inlineGrade.earnedPoints} / {inlineGrade.maxPoints} pts
                         </span>
                       </div>
+                      <div className="text-xs flex flex-wrap items-baseline gap-1.5">
+                        <strong>Your Answer:</strong>
+                        <span
+                          className={`font-medium ${
+                            inlineGrade.isCorrect
+                              ? 'text-emerald-800'
+                              : inlineGrade.isPartial
+                              ? 'text-amber-800'
+                              : 'text-red-800'
+                          }`}
+                        >
+                          {getUserAnswerPreview(q, answers[q.id])}
+                        </span>
+                      </div>
                       {config.showCorrectAnswerKey && (
-                        <div className="text-xs">
-                          <strong>Answer Key:</strong> {getExpectedAnswerPreview(q)}
+                        <div className="text-xs flex flex-wrap items-baseline gap-1.5">
+                          <strong>Correct Answer:</strong>
+                          <span
+                            className="font-medium text-emerald-900"
+                            dangerouslySetInnerHTML={{
+                              __html: renderRichHtmlWithMath(getExpectedAnswerPreview(q)),
+                            }}
+                          />
                         </div>
                       )}
                       {config.showDetailedExplanation && q.correctionHtml && (
@@ -3736,9 +3757,29 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
                         className="fq-rich-content text-sm font-medium"
                         dangerouslySetInnerHTML={{ __html: renderRichHtmlWithMath(q.promptHtml) }}
                       />
+                      <div className="text-xs flex flex-wrap items-baseline gap-1.5 pt-1">
+                        <strong className="text-slate-700 dark:text-slate-300">Your Answer:</strong>
+                        <span
+                          className={`font-medium ${
+                            g?.isCorrect
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : g?.isPartial
+                              ? 'text-amber-700 dark:text-amber-400'
+                              : 'text-red-700 dark:text-red-400'
+                          }`}
+                        >
+                          {getUserAnswerPreview(q, finalSubmission.answers?.[q.id])}
+                        </span>
+                      </div>
                       {config.showCorrectAnswerKey && (
-                        <div className="text-xs opacity-85">
-                          <strong>Expected Key:</strong> {getExpectedAnswerPreview(q)}
+                        <div className="text-xs flex flex-wrap items-baseline gap-1.5">
+                          <strong className="text-slate-700 dark:text-slate-300">Correct Answer:</strong>
+                          <span
+                            className="font-medium text-emerald-700 dark:text-emerald-400"
+                            dangerouslySetInnerHTML={{
+                              __html: renderRichHtmlWithMath(getExpectedAnswerPreview(q)),
+                            }}
+                          />
                         </div>
                       )}
                       {config.showDetailedExplanation && q.correctionHtml && (
