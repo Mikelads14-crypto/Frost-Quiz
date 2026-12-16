@@ -298,6 +298,7 @@ export interface QuizConfig {
   anonymizeCandidateInExport: boolean;
   collectBrowserEnvironmentMeta: boolean;
   warnOnPageUnloadDuringExam: boolean;
+  allowOfflineAccess: boolean;
 }
 
 export interface QuizDocument {

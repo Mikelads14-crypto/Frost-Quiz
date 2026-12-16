@@ -41,21 +41,23 @@ export const QuestionInteractive: React.FC<QuestionInteractiveProps> = ({
     '--fq-choice-border': '#94a3b8',
   } as React.CSSProperties;
 
+  const isCentered = config.questionAlignment === 'center';
+
   const getLayoutGridClass = (layout: string) => {
     const yGap = config.compactOptionSpacing ? 'gap-y-2' : 'gap-y-3.5';
     switch (layout) {
       case 'horizontal':
-        return `flex flex-wrap items-center gap-x-8 ${yGap}`;
+        return `flex flex-wrap items-center gap-x-8 ${yGap}${isCentered ? ' justify-center' : ''}`;
       case 'aligned':
       case 'grid_2':
-        return `grid grid-cols-1 sm:grid-cols-2 gap-x-8 ${yGap} items-start`;
+        return `grid grid-cols-1 sm:grid-cols-2 gap-x-8 ${yGap} items-start${isCentered ? ' justify-items-center' : ''}`;
       case 'grid_3':
-        return `grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-8 ${yGap} items-start`;
+        return `grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-8 ${yGap} items-start${isCentered ? ' justify-items-center' : ''}`;
       case 'grid_4':
-        return `grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-x-8 ${yGap} items-start`;
+        return `grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-x-8 ${yGap} items-start${isCentered ? ' justify-items-center' : ''}`;
       case 'vertical':
       default:
-        return `flex flex-col ${config.compactOptionSpacing ? 'gap-2' : 'gap-3.5'}`;
+        return `flex flex-col ${config.compactOptionSpacing ? 'gap-2' : 'gap-3.5'}${isCentered ? ' items-center' : ''}`;
     }
   };
 
@@ -244,7 +246,9 @@ export const QuestionInteractive: React.FC<QuestionInteractiveProps> = ({
         disabled={disabled}
         value={value || ''}
         onChange={(e) => onChange(e.target.value)}
-        className="w-full max-w-md px-3.5 py-2.5 text-sm bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-600/30"
+        className={`w-full max-w-md px-3.5 py-2.5 text-sm bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-600/30 ${
+          isCentered ? 'mx-auto text-center' : ''
+        }`}
       >
         <option value="">Select an answer...</option>
         {options.map((opt) => (
@@ -312,8 +316,8 @@ export const QuestionInteractive: React.FC<QuestionInteractiveProps> = ({
   // 0-10 NPS Scale
   if (question.type === 'nps_scale') {
     return (
-      <div className="space-y-2">
-        <div className="flex flex-wrap items-center gap-1.5">
+      <div className={`space-y-2 ${isCentered ? 'w-full max-w-xl mx-auto' : ''}`}>
+        <div className={`flex flex-wrap items-center gap-1.5 ${isCentered ? 'justify-center' : ''}`}>
           {Array.from({ length: 11 }, (_, n) => {
             const active = Number(value) === n && value !== '' && value !== undefined;
             return (
@@ -367,7 +371,9 @@ export const QuestionInteractive: React.FC<QuestionInteractiveProps> = ({
             ? 'Rewrite the corrected sentence...'
             : 'Type your answer...'
         }
-        className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-600/30"
+        className={`w-full px-3.5 py-2.5 text-sm bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-600/30 ${
+          isCentered ? 'text-center max-w-xl mx-auto' : ''
+        }`}
       />
     );
   }
@@ -727,7 +733,9 @@ export const QuestionInteractive: React.FC<QuestionInteractiveProps> = ({
         value={value ?? ''}
         onChange={(e) => onChange(e.target.value)}
         placeholder="Enter numeric value..."
-        className="w-full max-w-xs px-3.5 py-2.5 text-sm font-mono tabular-nums bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-600/30"
+        className={`w-full max-w-xs px-3.5 py-2.5 text-sm font-mono tabular-nums bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-600/30 ${
+          isCentered ? 'mx-auto text-center' : ''
+        }`}
       />
     );
   }
@@ -739,7 +747,7 @@ export const QuestionInteractive: React.FC<QuestionInteractiveProps> = ({
     const step = question.sliderStep ?? 1;
     const current = value !== undefined && value !== '' ? Number(value) : Math.round((min + max) / 2);
     return (
-      <div className="space-y-3 max-w-lg">
+      <div className={`space-y-3 w-full max-w-lg ${isCentered ? 'mx-auto' : ''}`}>
         <div className="flex items-center justify-between">
           <span className="text-xs font-mono text-slate-500">{min}</span>
           <span className="text-lg font-mono font-semibold tabular-nums" style={{ color: choiceColor }}>
@@ -1067,7 +1075,7 @@ export const QuestionInteractive: React.FC<QuestionInteractiveProps> = ({
     const maxStars = question.maxStars ?? 5;
     const current = Number(value || 0);
     return (
-      <div className="flex items-center gap-1.5">
+      <div className={`flex items-center gap-1.5 ${isCentered ? 'justify-center' : ''}`}>
         {Array.from({ length: maxStars }, (_, i) => {
           const n = i + 1;
           const active = n <= current;

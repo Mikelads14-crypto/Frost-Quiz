@@ -1,4 +1,4 @@
-const CACHE_NAME = 'frostquiz-shell-v1';
+const CACHE_NAME = 'frostquiz-shell-v2';
 const SHELL_URLS = ['/', '/index.html'];
 
 self.addEventListener('install', (event) => {
@@ -22,6 +22,8 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
 
   const url = new URL(req.url);
+  if (!url.protocol.startsWith('http')) return;
+
   // Never intercept API, Netlify functions, or cross-origin Firebase/Auth/AI requests
   if (
     url.origin !== self.location.origin ||
@@ -31,21 +33,29 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Navigation requests: NetworkFirst with cached app shell fallback when offline
+  // Navigation requests (including /?q=..., /?take=..., /q/...): NetworkFirst with cached app shell fallback
   if (req.mode === 'navigate') {
     event.respondWith(
       fetch(req)
         .then((res) => {
-          const clone = res.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put('/index.html', clone)).catch(() => {});
+          if (res && res.ok) {
+            const clone = res.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put('/index.html', clone)).catch(() => {});
+          }
           return res;
         })
-        .catch(() => caches.match('/index.html') || caches.match('/'))
+        .catch(async () => {
+          return (
+            (await caches.match('/index.html')) ||
+            (await caches.match('/')) ||
+            Response.error()
+          );
+        })
     );
     return;
   }
 
-  // Static JS/CSS/font/image assets: Stale-While-Revalidate for offline creator access
+  // Static JS/CSS/font/image assets: Stale-While-Revalidate for offline quiz & creator access
   if (
     url.pathname.startsWith('/assets/') ||
     url.pathname.startsWith('/src/assets/') ||
@@ -61,7 +71,7 @@ self.addEventListener('fetch', (event) => {
             }
             return res;
           })
-          .catch(() => cached);
+          .catch(() => cached || Response.error());
         return cached || networkFetch;
       })
     );

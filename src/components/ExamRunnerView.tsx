@@ -15,11 +15,18 @@ import {
   isEmptyAnswer,
   roundScoreValue,
 } from '../data/questionTypes';
-import { doc, onSnapshot, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
+import { doc, getDoc, onSnapshot, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import { auth, db } from '../firebase';
 import { QuestionInteractive } from './QuestionInteractive';
-import { generateSafeId, sanitizeForFirestore, sanitizeRichHtml, stripHtmlToText } from '../utils/sanitize';
+import { generateSafeId, sanitizeRichHtml, sha256Hex, stripHtmlToText } from '../utils/sanitize';
 import { checkActiveInternet, useOnlineStatus } from '../hooks/useOnlineStatus';
+import {
+  flushPendingSubmissions,
+  isOfflineSyncError,
+  queuePendingSubmission,
+  saveCachedPublicQuiz,
+  writeSubmissionToFirestore,
+} from '../utils/offlineQuizSync';
 import {
   CandidateProctorRtcPublisher,
   getProctorWsUrl,
@@ -44,6 +51,7 @@ import {
   Eye,
   Lock,
   WifiOff,
+  RefreshCw,
 } from 'lucide-react';
 import { FrostLogo } from './FrostLogo';
 
@@ -85,6 +93,46 @@ function letterGrade(pct: number): string {
   if (pct >= 60) return 'D';
   return 'F';
 }
+
+function parseHexRgb(hex: string): { r: number; g: number; b: number } | null {
+  const clean = String(hex || '').trim().replace(/^#/, '');
+  if (/^[0-9a-f]{3}$/i.test(clean)) {
+    return {
+      r: parseInt(clean[0] + clean[0], 16),
+      g: parseInt(clean[1] + clean[1], 16),
+      b: parseInt(clean[2] + clean[2], 16),
+    };
+  }
+  if (/^[0-9a-f]{6}$/i.test(clean)) {
+    return {
+      r: parseInt(clean.slice(0, 2), 16),
+      g: parseInt(clean.slice(2, 4), 16),
+      b: parseInt(clean.slice(4, 6), 16),
+    };
+  }
+  return null;
+}
+
+function hexToRgba(hex: string, alpha: number, fallback = `rgba(2, 132, 199, ${alpha})`): string {
+  const rgb = parseHexRgb(hex);
+  if (!rgb) return fallback;
+  return `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${alpha})`;
+}
+
+function getContrastTextColor(hex: string): string {
+  const rgb = parseHexRgb(hex);
+  if (!rgb) return '#ffffff';
+  const luminance = (0.299 * rgb.r + 0.587 * rgb.g + 0.114 * rgb.b) / 255;
+  return luminance > 0.62 ? '#0f172a' : '#ffffff';
+}
+
+function masteryBandLabel(pct: number, passingPct: number): string {
+  if (pct >= 90) return 'Distinction';
+  if (pct >= passingPct) return 'Proficient';
+  if (pct >= Math.max(0, passingPct - 15)) return 'Developing';
+  return 'Needs Review';
+}
+
 
 export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
   quiz,
@@ -147,7 +195,40 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
   const blurStartedAtRef = useRef<number | null>(null);
 
   const isOnline = useOnlineStatus();
+  const allowOffline = config.allowOfflineAccess !== false;
   const [startingExam, setStartingExam] = useState(false);
+  const [savedOfflinePending, setSavedOfflinePending] = useState(false);
+  const [syncingPendingNow, setSyncingPendingNow] = useState(false);
+  const [savedDraftMeta, setSavedDraftMeta] = useState<{
+    candidateName: string;
+    candidateEmail: string;
+    activeQuestionIds: string[];
+    answers: Record<string, any>;
+    flaggedIds: string[];
+    currentPage: number;
+    elapsedSeconds: number;
+    totalSecondsLeft: number;
+  } | null>(() => {
+    if (config.allowResumeOnRefresh === false) return null;
+    try {
+      const raw = localStorage.getItem(`fq_exam_draft_${quiz.id}`);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && Array.isArray(parsed.activeQuestionIds)) {
+        return {
+          candidateName: String(parsed.candidateName || ''),
+          candidateEmail: String(parsed.candidateEmail || ''),
+          activeQuestionIds: parsed.activeQuestionIds,
+          answers: parsed.answers && typeof parsed.answers === 'object' ? parsed.answers : {},
+          flaggedIds: Array.isArray(parsed.flaggedIds) ? parsed.flaggedIds : [],
+          currentPage: Math.max(0, Number(parsed.currentPage) || 0),
+          elapsedSeconds: Math.max(0, Number(parsed.elapsedSeconds) || 0),
+          totalSecondsLeft: Math.max(0, Number(parsed.totalSecondsLeft) || config.totalTimeMinutes * 60),
+        };
+      }
+    } catch {}
+    return null;
+  });
 
   const [faceReady, setFaceReady] = useState(false);
   const [faceInFrame, setFaceInFrame] = useState(true);
@@ -416,13 +497,75 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
     };
   }, [cleanupProctoring]);
 
-  // Finalize and submit exam (STRICTLY requires active internet connection)
+  // Cache quiz locally whenever allowed so it remains accessible offline
+  useEffect(() => {
+    if (allowOffline) {
+      saveCachedPublicQuiz(quiz);
+    }
+  }, [quiz, allowOffline]);
+
+  // Persist local draft progress during active exam when allowResumeOnRefresh is enabled
+  useEffect(() => {
+    if (phase !== 'exam' || config.allowResumeOnRefresh === false || activeQuestions.length === 0) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      try {
+        localStorage.setItem(
+          `fq_exam_draft_${quiz.id}`,
+          JSON.stringify({
+            candidateName,
+            candidateEmail,
+            activeQuestionIds: activeQuestions.map((q) => q.id),
+            answers,
+            flaggedIds: Array.from(flaggedIds),
+            currentPage,
+            elapsedSeconds,
+            totalSecondsLeft,
+            updatedAt: Date.now(),
+          })
+        );
+      } catch {
+        // Ignore quota errors
+      }
+    }, 500);
+    return () => clearTimeout(timer);
+  }, [
+    phase,
+    config.allowResumeOnRefresh,
+    quiz.id,
+    candidateName,
+    candidateEmail,
+    activeQuestions,
+    answers,
+    flaggedIds,
+    currentPage,
+    elapsedSeconds,
+    totalSecondsLeft,
+  ]);
+
+  // Automatically flush queued offline submission if connectivity returns on the Score Screen
+  useEffect(() => {
+    if (phase !== 'submitted' || !savedOfflinePending || !isOnline || !finalSubmission) return;
+    let cancelled = false;
+    flushPendingSubmissions((syncedSub) => {
+      if (!cancelled && syncedSub.id === finalSubmission.id) {
+        setSavedOfflinePending(false);
+        void onSubmitted?.(syncedSub);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [phase, savedOfflinePending, isOnline, finalSubmission, onSubmitted]);
+
+  // Finalize and submit exam (online direct write, or offline local queue + auto-sync when allowed)
   const finalizeSubmission = useCallback(
     async (disqualified = false) => {
       if (submittingRef.current || phaseRef.current === 'submitted') return;
 
       const onlineNow = await checkActiveInternet();
-      if (!onlineNow) {
+      if (!onlineNow && !allowOffline) {
         setShowCrosscheckModal(false);
         showLiveBanner(
           'Internet connection required to finish and submit your exam. Your answers are preserved on screen — reconnect to submit.',
@@ -451,8 +594,8 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
         const examQuestions = activeQuestionsRef.current;
         for (const q of examQuestions) {
           const g = gradeQuestionAuto(q, currentAnswers[q.id], config);
-          // Optional Frost AI grading for subjective items if gradingMode === 'ai_assisted'
-          if (g.needsManualReview && config.gradingMode === 'ai_assisted' && !isEmptyAnswer(currentAnswers[q.id])) {
+          // Optional Frost AI grading for subjective items if gradingMode === 'ai_assisted' and online
+          if (onlineNow && g.needsManualReview && config.gradingMode === 'ai_assisted' && !isEmptyAnswer(currentAnswers[q.id])) {
             try {
               const aiRes = await fetch('/api/frost/grade', {
                 method: 'POST',
@@ -536,51 +679,58 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
           updatedAt: new Date().toISOString(),
         };
 
-        // Record attempt count locally for maxResponsesPerUser enforcement
+        // Record attempt ID + count locally for maxResponsesPerUser enforcement
         try {
-          const attemptKey = `fq_attempts_${quiz.id}_${candidateEmail.trim().toLowerCase()}`;
-          const prevAttempts = Number(localStorage.getItem(attemptKey) || '0');
-          localStorage.setItem(attemptKey, String(prevAttempts + 1));
+          const emailLower = candidateEmail.trim().toLowerCase();
+          const attemptKey = `fq_attempts_${quiz.id}_${emailLower}`;
+          const attemptIdsKey = `fq_attempt_ids_${quiz.id}_${emailLower}`;
+          const attemptLegacyAtKey = `fq_attempt_legacy_at_${quiz.id}_${emailLower}`;
+          const nowMs = Date.now();
+          let existingIds: Array<{ id: string; at: number }> = [];
+          try {
+            const parsed = JSON.parse(localStorage.getItem(attemptIdsKey) || '[]');
+            if (Array.isArray(parsed)) {
+              existingIds = parsed.filter((x) => x && typeof x.id === 'string');
+            }
+          } catch {}
+          const nextIds = [...existingIds, { id: submission.id, at: nowMs }];
+          localStorage.setItem(attemptIdsKey, JSON.stringify(nextIds));
+          localStorage.setItem(attemptKey, String(nextIds.length));
+          localStorage.setItem(attemptLegacyAtKey, String(nowMs));
         } catch {}
 
-        // 1. Persist directly to Firestore (requires active internet connection)
+        // Clear saved progress draft upon submission
         try {
-          await setDoc(doc(db, `quizzes/${quiz.id}/submissions`, submission.id), {
-            id: submission.id,
-            quizId: submission.quizId,
-            quizOwnerId: submission.quizOwnerId,
-            candidateName: submission.candidateName.slice(0, 160),
-            candidateEmail: submission.candidateEmail.slice(0, 200),
-            ...(submission.submittedByUid ? { submittedByUid: submission.submittedByUid } : {}),
-            answers: sanitizeForFirestore(submission.answers || {}),
-            grades: sanitizeForFirestore(submission.grades || {}),
-            score: Number.isFinite(Number(submission.score)) ? Number(submission.score) : 0,
-            maxScore: Number.isFinite(Number(submission.maxScore)) ? Math.max(0, Number(submission.maxScore)) : 0,
-            percentage: Number.isFinite(Number(submission.percentage))
-              ? Math.min(100, Math.max(0, Number(submission.percentage)))
-              : 0,
-            passed: Boolean(submission.passed),
-            gradingStatus: submission.gradingStatus || 'auto_graded',
-            proctorWarningsCount: Math.max(0, Math.floor(Number(submission.proctorWarningsCount) || 0)),
-            proctorWarnings: sanitizeForFirestore((submission.proctorWarnings || []).slice(0, 150)),
-            visitedSites: sanitizeForFirestore((submission.visitedSites || []).slice(0, 100)),
-            audioTranscripts: sanitizeForFirestore((submission.audioTranscripts || []).slice(0, 150)),
-            evidenceUrls: sanitizeForFirestore((submission.evidenceUrls || []).slice(0, 12)),
-            timeSpentSeconds: Math.max(0, Math.floor(Number(submission.timeSpentSeconds) || 0)),
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-        } catch (fsErr: any) {
-          console.warn('Firestore submission write notice:', fsErr);
-          const msg = String(fsErr?.message || fsErr?.code || '');
-          if (!navigator.onLine || msg.includes('offline') || msg.includes('unavailable') || msg.includes('network')) {
-            showLiveBanner(
-              'Unable to finish exam while offline. Please reconnect to the internet and click Submit Exam again.',
-              6000
-            );
-            return;
+          localStorage.removeItem(`fq_exam_draft_${quiz.id}`);
+          setSavedDraftMeta(null);
+        } catch {}
+
+        // 1. Persist submission + non-PII attemptReceipt atomically to Firestore (or queue offline)
+        let queuedOffline = false;
+        if (onlineNow) {
+          try {
+            await writeSubmissionToFirestore(submission);
+          } catch (fsErr: any) {
+            console.warn('Firestore submission write notice:', fsErr);
+            if (allowOffline && isOfflineSyncError(fsErr)) {
+              queuePendingSubmission(submission);
+              queuedOffline = true;
+            } else if (!allowOffline && isOfflineSyncError(fsErr)) {
+              showLiveBanner(
+                'Unable to finish exam while offline. Please reconnect to the internet and click Submit Exam again.',
+                6000
+              );
+              return;
+            } else if (allowOffline) {
+              queuePendingSubmission(submission);
+              queuedOffline = true;
+            }
           }
+        } else {
+          queuePendingSubmission(submission);
+          queuedOffline = true;
         }
+        setSavedOfflinePending(queuedOffline);
 
         // 2. Notify parent workspace callback (updates local state immediately in preview)
         await onSubmitted?.(submission);
@@ -589,8 +739,8 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
         setFinalSubmission(submission);
         setPhase('submitted');
 
-        // Optional Frost AI personalized summary
-        if (config.showAiFeedbackSummary) {
+        // Optional Frost AI personalized summary (online only)
+        if (onlineNow && config.showAiFeedbackSummary) {
           const missed = examQuestions
             .filter((q) => !grades[q.id]?.isCorrect)
             .map((q) => stripHtmlToText(q.promptHtml).slice(0, 60));
@@ -617,7 +767,7 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
         setSubmitting(false);
       }
     },
-    [candidateEmail, candidateName, cleanupProctoring, config, currentUid, onSubmitted, quiz.id, quiz.ownerId, quiz.title, showLiveBanner]
+    [allowOffline, candidateEmail, candidateName, cleanupProctoring, config, currentUid, onSubmitted, quiz.id, quiz.ownerId, quiz.title, showLiveBanner]
   );
 
   finalizeSubmissionRef.current = finalizeSubmission;
@@ -919,25 +1069,35 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
     return gotAudio;
   }, [config.maxAudioNoiseEvents, logProctorWarning]);
 
-  // Start exam handler (validates online internet, Name, Email, Expiry, Passcode, Pool, and initiates Proctoring)
-  const handleStartExam = async (e: React.FormEvent) => {
-    e.preventDefault();
+  // Start exam handler (validates online/offline policy, Name, Email, Expiry, Passcode, Pool, and initiates Proctoring)
+  const beginExamSession = async (resumeDraft = false) => {
     setStartError(null);
     setStartingExam(true);
     try {
       const onlineNow = await checkActiveInternet();
-      if (!onlineNow) {
+      if (!onlineNow && !allowOffline) {
         setStartError(
           'Internet connection is required to start this exam. Please connect to Wi-Fi or mobile data and try again.'
         );
         return;
       }
 
-      if (config.requireNameField && !candidateName.trim()) {
+      const activeName = resumeDraft && savedDraftMeta?.candidateName
+        ? savedDraftMeta.candidateName
+        : candidateName;
+      const activeEmail = resumeDraft && savedDraftMeta?.candidateEmail
+        ? savedDraftMeta.candidateEmail
+        : candidateEmail;
+      if (resumeDraft && savedDraftMeta) {
+        if (!candidateName && savedDraftMeta.candidateName) setCandidateName(savedDraftMeta.candidateName);
+        if (!candidateEmail && savedDraftMeta.candidateEmail) setCandidateEmail(savedDraftMeta.candidateEmail);
+      }
+
+      if (config.requireNameField && !activeName.trim()) {
         setStartError('Please enter your full name.');
         return;
       }
-      if (config.requireEmailField && !candidateEmail.trim()) {
+      if (config.requireEmailField && !activeEmail.trim()) {
         setStartError('Please enter your email address.');
         return;
       }
@@ -965,23 +1125,77 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
         .split(',')
         .map((d) => d.trim().toLowerCase())
         .filter(Boolean);
-      const emailLower = candidateEmail.trim().toLowerCase();
+      const emailLower = activeEmail.trim().toLowerCase();
       if (!allowed.some((domain) => emailLower.endsWith(domain))) {
         setStartError(`Only emails from ${allowed.join(', ')} are allowed.`);
         return;
       }
     }
-      if (config.requireHonorCodePledge && !honorPledgeAccepted) {
+      if (config.requireHonorCodePledge && !honorPledgeAccepted && !resumeDraft) {
         setStartError('Please accept the Academic Honor Code pledge before starting.');
         return;
       }
-    if (config.maxResponsesPerUser > 0 && candidateEmail.trim()) {
+    if (config.maxResponsesPerUser > 0 && activeEmail.trim()) {
       try {
-        const attemptKey = `fq_attempts_${quiz.id}_${candidateEmail.trim().toLowerCase()}`;
-        const used = Number(localStorage.getItem(attemptKey) || '0');
-        if (used >= config.maxResponsesPerUser) {
+        const emailLower = activeEmail.trim().toLowerCase();
+        const attemptKey = `fq_attempts_${quiz.id}_${emailLower}`;
+        const attemptIdsKey = `fq_attempt_ids_${quiz.id}_${emailLower}`;
+        const attemptLegacyAtKey = `fq_attempt_legacy_at_${quiz.id}_${emailLower}`;
+
+        let records: Array<{ id: string; at: number }> = [];
+        try {
+          const parsed = JSON.parse(localStorage.getItem(attemptIdsKey) || '[]');
+          if (Array.isArray(parsed)) {
+            records = parsed.filter((x) => x && typeof x.id === 'string');
+          }
+        } catch {}
+
+        let legacyUsed = Number(localStorage.getItem(attemptKey) || '0');
+        const legacyAt = Number(localStorage.getItem(attemptLegacyAtKey) || '0');
+
+        if (onlineNow) {
+          // Check creator retakeGrant (written whenever a response is deleted)
+          let grantedAtMs = 0;
+          try {
+            const emailHash = await sha256Hex(`${quiz.id}:${emailLower}`);
+            const grantSnap = await getDoc(doc(db, `quizzes/${quiz.id}/retakeGrants`, emailHash));
+            if (grantSnap.exists()) {
+              grantedAtMs = Number(grantSnap.data()?.grantedAtMs || 0);
+            }
+          } catch {}
+
+          // Prune tracked submission IDs whose receipts were deleted or invalidated by retakeGrant
+          if (records.length > 0) {
+            const surviving: Array<{ id: string; at: number }> = [];
+            for (const rec of records) {
+              if (grantedAtMs > 0 && Number(rec.at || 0) <= grantedAtMs) {
+                continue;
+              }
+              try {
+                const receiptSnap = await getDoc(doc(db, `quizzes/${quiz.id}/attemptReceipts`, rec.id));
+                if (receiptSnap.exists()) {
+                  surviving.push(rec);
+                }
+              } catch {
+                surviving.push(rec);
+              }
+            }
+            records = surviving;
+            localStorage.setItem(attemptIdsKey, JSON.stringify(records));
+            localStorage.setItem(attemptKey, String(records.length));
+            legacyUsed = records.length;
+          } else if (legacyUsed > 0 && grantedAtMs > 0 && (legacyAt === 0 || legacyAt <= grantedAtMs)) {
+            // Legacy local attempt counter cleared because creator deleted the candidate's response
+            legacyUsed = 0;
+            localStorage.setItem(attemptKey, '0');
+            localStorage.removeItem(attemptLegacyAtKey);
+          }
+        }
+
+        const effectiveUsed = records.length > 0 ? records.length : legacyUsed;
+        if (effectiveUsed >= config.maxResponsesPerUser) {
           setStartError(
-            `Attempt limit reached (${used}/${config.maxResponsesPerUser} allowed response(s) for this email).`
+            `Attempt limit reached (${effectiveUsed}/${config.maxResponsesPerUser} allowed response(s) for this email).`
           );
           return;
         }
@@ -992,26 +1206,38 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
       return;
     }
 
-    // Prepare Question Pool & Randomization
-    const seedKey = config.seedRandomByEmail
-      ? `${quiz.id}:${candidateEmail.trim().toLowerCase()}`
-      : `${quiz.id}:${Date.now()}`;
-    let pool = [...quiz.questions];
-    if (config.randomizeQuestions) {
-      pool = seededShuffle(pool, seedKey);
+    // Prepare Question Pool & Randomization (or restore saved draft)
+    let pool: QuizQuestion[] = [];
+    if (resumeDraft && savedDraftMeta && savedDraftMeta.activeQuestionIds.length > 0) {
+      const qById = new Map<string, QuizQuestion>(quiz.questions.map((q) => [q.id, q]));
+      pool = savedDraftMeta.activeQuestionIds
+        .map((qid) => qById.get(qid))
+        .filter((q): q is QuizQuestion => Boolean(q));
     }
-    if (config.useQuestionPool && config.questionPoolCount > 0 && pool.length > config.questionPoolCount) {
-      pool = pool.slice(0, config.questionPoolCount);
+    if (pool.length === 0) {
+      const seedKey = config.seedRandomByEmail
+        ? `${quiz.id}:${activeEmail.trim().toLowerCase()}`
+        : `${quiz.id}:${Date.now()}`;
+      pool = [...quiz.questions];
+      if (config.randomizeQuestions) {
+        pool = seededShuffle(pool, seedKey);
+      }
+      if (config.useQuestionPool && config.questionPoolCount > 0 && pool.length > config.questionPoolCount) {
+        pool = pool.slice(0, config.questionPoolCount);
+      }
     }
 
+    const optSeedKey = config.seedRandomByEmail
+      ? `${quiz.id}:${activeEmail.trim().toLowerCase()}`
+      : `${quiz.id}:${Date.now()}`;
     const optMap: Record<string, QuizQuestion['options']> = {};
     pool.forEach((q) => {
       if (config.randomizeOptions && q.options.length > 1) {
         if (config.keepLastOptionFixed) {
-          const head = seededShuffle(q.options.slice(0, -1), `${seedKey}:${q.id}`);
+          const head = seededShuffle(q.options.slice(0, -1), `${optSeedKey}:${q.id}`);
           optMap[q.id] = [...head, q.options[q.options.length - 1]];
         } else {
-          optMap[q.id] = seededShuffle(q.options, `${seedKey}:${q.id}`);
+          optMap[q.id] = seededShuffle(q.options, `${optSeedKey}:${q.id}`);
         }
       } else {
         optMap[q.id] = q.options;
@@ -1020,10 +1246,19 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
 
     setActiveQuestions(pool);
     setShuffledOptionsMap(optMap);
-    setTotalSecondsLeft(config.totalTimeMinutes * 60);
-    setQuestionSecondsLeft(pool[0]?.perQuestionSeconds || config.perQuestionSeconds);
-    setElapsedSeconds(0);
-    setCurrentPage(0);
+    if (resumeDraft && savedDraftMeta) {
+      setAnswers(savedDraftMeta.answers);
+      setFlaggedIds(new Set(savedDraftMeta.flaggedIds));
+      setTotalSecondsLeft(savedDraftMeta.totalSecondsLeft);
+      setElapsedSeconds(savedDraftMeta.elapsedSeconds);
+      setCurrentPage(savedDraftMeta.currentPage);
+      setQuestionSecondsLeft(pool[0]?.perQuestionSeconds || config.perQuestionSeconds);
+    } else {
+      setTotalSecondsLeft(config.totalTimeMinutes * 60);
+      setQuestionSecondsLeft(pool[0]?.perQuestionSeconds || config.perQuestionSeconds);
+      setElapsedSeconds(0);
+      setCurrentPage(0);
+    }
 
     // Initialize live proctoring media, WebRTC video publisher, optional WS relay, & Firestore session
     if (config.proctoringEnabled) {
@@ -1059,17 +1294,18 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
       }
 
       const sid = sessionIdRef.current;
-      const safeName = (candidateName.trim() || 'Candidate').slice(0, 160);
-      const safeEmail = (candidateEmail.trim() || 'candidate@frostquiz.local').slice(0, 200);
+      const safeName = (activeName.trim() || 'Candidate').slice(0, 160);
+      const safeEmail = (activeEmail.trim() || 'candidate@frostquiz.local').slice(0, 200);
       const safeQuizTitle = (quiz.title || 'Quiz').slice(0, 240);
       const safeTotalQ = Math.max(0, Math.floor(pool.length));
 
-      // Connect optional /ws/proctor WebSocket for instant signaling & low-latency fallback stream
-      const wsUrl = getProctorWsUrl();
-      if (wsUrl && typeof WebSocket !== 'undefined') {
-        try {
-          const ws = new WebSocket(wsUrl);
-          proctorWsRef.current = ws;
+      if (onlineNow) {
+        // Connect optional /ws/proctor WebSocket for instant signaling & low-latency fallback stream
+        const wsUrl = getProctorWsUrl();
+        if (wsUrl && typeof WebSocket !== 'undefined') {
+          try {
+            const ws = new WebSocket(wsUrl);
+            proctorWsRef.current = ws;
           ws.onopen = () => {
             try {
               ws.send(
@@ -1103,87 +1339,92 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
             } catch {}
           };
           ws.onerror = () => {};
-        } catch {}
+          } catch {}
+        }
       }
 
-      // Register live proctoring session in Firestore (works on Netlify & cross-device)
-      const sessionRef = doc(db, 'liveSessions', sid);
-      const nowIso = new Date().toISOString();
-      try {
-        await setDoc(sessionRef, {
-          sessionId: sid,
-          quizId: quiz.id,
-          quizTitle: safeQuizTitle,
-          ownerId: quiz.ownerId,
-          candidateName: safeName,
-          candidateEmail: safeEmail,
-          startedAt: nowIso,
-          lastHeartbeatAt: nowIso,
-          currentQuestionIndex: 0,
-          totalQuestions: safeTotalQ,
-          elapsedSeconds: 0,
-          warningsCount: 0,
-          warnings: [],
-          visitedSites: [],
-          audioTranscripts: [],
-          latestFaceFrame: '',
-          latestScreenFrame: '',
-          status: 'active',
-          commandAction: 'none',
-          commandMessage: '',
-          commandNonce: 0,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        liveSessionActiveRef.current = true;
+      // Register live proctoring session in Firestore when online (works on Netlify & cross-device)
+      if (onlineNow) {
+        const sessionRef = doc(db, 'liveSessions', sid);
+        const nowIso = new Date().toISOString();
+        try {
+          await setDoc(sessionRef, {
+            sessionId: sid,
+            quizId: quiz.id,
+            quizTitle: safeQuizTitle,
+            ownerId: quiz.ownerId,
+            candidateName: safeName,
+            candidateEmail: safeEmail,
+            startedAt: nowIso,
+            lastHeartbeatAt: nowIso,
+            currentQuestionIndex: 0,
+            totalQuestions: safeTotalQ,
+            elapsedSeconds: 0,
+            warningsCount: 0,
+            warnings: [],
+            visitedSites: [],
+            audioTranscripts: [],
+            latestFaceFrame: '',
+            latestScreenFrame: '',
+            status: 'active',
+            commandAction: 'none',
+            commandMessage: '',
+            commandNonce: 0,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          liveSessionActiveRef.current = true;
 
-        rtcPublisherRef.current?.stop();
-        rtcPublisherRef.current = new CandidateProctorRtcPublisher({
-          sessionId: sid,
-          quizId: quiz.id,
-          ownerId: quiz.ownerId,
-          getStream: getRtcStreamForKind,
-          onConnectionChange: (kind, connected) => {
-            if (kind === 'face') {
-              rtcFaceConnectedRef.current = connected;
-              setRtcFaceLive(connected);
-            } else {
-              rtcScreenConnectedRef.current = connected;
-            }
-          },
-          sendWs: (msg) => {
-            if (proctorWsRef.current?.readyState === WebSocket.OPEN) {
-              proctorWsRef.current.send(JSON.stringify(msg));
-            }
-          },
-        });
-
-        const unsub = onSnapshot(
-          sessionRef,
-          (snap) => {
-            if (!snap.exists()) return;
-            const data = snap.data() as any;
-            const nonce = Number(data?.commandNonce || 0);
-            if (nonce > lastCommandNonceRef.current) {
-              lastCommandNonceRef.current = nonce;
-              if (data.commandAction === 'warn' && data.commandMessage) {
-                showLiveBanner(`Message from Proctor: ${data.commandMessage}`, 6000);
-              } else if (data.commandAction === 'terminate' && config.allowCreatorLiveTerminate) {
-                terminatedByCreatorRef.current = true;
-                setExamLockedMessage('Session terminated live by the quiz creator.');
-                finalizeSubmissionRef.current(false);
+          rtcPublisherRef.current?.stop();
+          rtcPublisherRef.current = new CandidateProctorRtcPublisher({
+            sessionId: sid,
+            quizId: quiz.id,
+            ownerId: quiz.ownerId,
+            getStream: getRtcStreamForKind,
+            onConnectionChange: (kind, connected) => {
+              if (kind === 'face') {
+                rtcFaceConnectedRef.current = connected;
+                setRtcFaceLive(connected);
+              } else {
+                rtcScreenConnectedRef.current = connected;
               }
-            }
-          },
-          () => {}
-        );
-        liveUnsubRef.current = unsub;
-      } catch (err) {
-        console.warn('Live proctor session registration warning:', err);
-        showLiveBanner(
-          'Live proctoring cloud sync failed — save/publish the quiz first so live video can connect.',
-          7000
-        );
+            },
+            sendWs: (msg) => {
+              if (proctorWsRef.current?.readyState === WebSocket.OPEN) {
+                proctorWsRef.current.send(JSON.stringify(msg));
+              }
+            },
+          });
+
+          const unsub = onSnapshot(
+            sessionRef,
+            (snap) => {
+              if (!snap.exists()) return;
+              const data = snap.data() as any;
+              const nonce = Number(data?.commandNonce || 0);
+              if (nonce > lastCommandNonceRef.current) {
+                lastCommandNonceRef.current = nonce;
+                if (data.commandAction === 'warn' && data.commandMessage) {
+                  showLiveBanner(`Message from Proctor: ${data.commandMessage}`, 6000);
+                } else if (data.commandAction === 'terminate' && config.allowCreatorLiveTerminate) {
+                  terminatedByCreatorRef.current = true;
+                  setExamLockedMessage('Session terminated live by the quiz creator.');
+                  finalizeSubmissionRef.current(false);
+                }
+              }
+            },
+            () => {}
+          );
+          liveUnsubRef.current = unsub;
+        } catch (err) {
+          console.warn('Live proctor session registration warning:', err);
+          if (!isOfflineSyncError(err)) {
+            showLiveBanner(
+              'Live proctoring cloud sync failed — save/publish the quiz first so live video can connect.',
+              7000
+            );
+          }
+        }
       }
 
       if (!camOk && config.requireWebcam) {
@@ -1204,6 +1445,11 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
     } finally {
       setStartingExam(false);
     }
+  };
+
+  const handleStartExam = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await beginExamSession(false);
   };
 
   const pushLiveFrameNow = useCallback(() => {
@@ -1689,7 +1935,7 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
   };
 
   const triggerSubmitFlow = () => {
-    if (!isOnline) {
+    if (!isOnline && !allowOffline) {
       showLiveBanner(
         'Internet connection required to finish and submit your exam. Your answers are preserved on screen — reconnect to submit.',
         6000
@@ -1781,12 +2027,37 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
           </label>
         )}
 
-        {!isOnline && (
+        {!isOnline && !allowOffline && (
           <div className="p-3 text-xs text-red-700 bg-red-50/95 border border-red-200 rounded-xl flex items-start gap-2">
             <WifiOff className="w-4 h-4 shrink-0 mt-0.5" />
             <span>
-              You are offline. Quiz takers must have an active internet connection to start and finish an exam.
+              You are offline. Quiz takers must have an active internet connection to start and finish this exam.
             </span>
+          </div>
+        )}
+
+        {!isOnline && allowOffline && (
+          <div className="p-3 text-xs text-amber-800 bg-amber-50/95 border border-amber-200 rounded-xl flex items-start gap-2">
+            <WifiOff className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>
+              Offline Mode — You can start and complete this assessment offline. Your score is shown right away and your submission will sync automatically when reconnected.
+            </span>
+          </div>
+        )}
+
+        {savedDraftMeta && Object.keys(savedDraftMeta.answers).length > 0 && (
+          <div className="p-3 text-xs text-sky-900 bg-sky-50/95 border border-sky-200 rounded-xl flex flex-wrap items-center justify-between gap-2">
+            <span>
+              Saved progress found ({Object.keys(savedDraftMeta.answers).length} answered).
+            </span>
+            <button
+              type="button"
+              onClick={() => void beginExamSession(true)}
+              disabled={startingExam || (!isOnline && !allowOffline)}
+              className="px-3 py-1.5 text-xs font-semibold text-white bg-sky-600 hover:bg-sky-700 rounded-lg disabled:opacity-50"
+            >
+              Resume Saved Attempt
+            </button>
           </div>
         )}
 
@@ -1798,14 +2069,16 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
 
         <button
           type="submit"
-          disabled={!isOnline || startingExam}
+          disabled={(!isOnline && !allowOffline) || startingExam}
           style={{ backgroundColor: config.primaryAccentColor }}
           className="w-full min-h-[44px] py-3 px-5 text-sm font-semibold text-white rounded-xl hover:opacity-95 transition-opacity shadow-sm disabled:opacity-50"
         >
-          {!isOnline
+          {!isOnline && !allowOffline
             ? 'Internet Required to Start'
             : startingExam
             ? 'Starting Exam...'
+            : !isOnline && allowOffline
+            ? `${config.customStartButtonLabel || 'Start'} (Offline Mode)`
             : config.customStartButtonLabel || 'Start'}
         </button>
       </form>
@@ -2074,13 +2347,19 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
 
               <button
                 type="button"
-                disabled={submitting || !isOnline}
+                disabled={submitting || (!isOnline && !allowOffline)}
                 onClick={triggerSubmitFlow}
                 style={{ backgroundColor: config.primaryAccentColor }}
                 className="inline-flex items-center gap-1.5 px-3 sm:px-4 min-h-[38px] py-1.5 text-xs font-semibold text-white rounded-lg hover:opacity-95 whitespace-nowrap shrink-0 disabled:opacity-50"
               >
                 <Send className="w-3.5 h-3.5" />
-                {!isOnline ? 'Offline' : submitting ? 'Submitting...' : 'Submit'}
+                {!isOnline && !allowOffline
+                  ? 'Offline'
+                  : submitting
+                  ? 'Submitting...'
+                  : !isOnline && allowOffline
+                  ? 'Save Offline'
+                  : 'Submit'}
               </button>
             </div>
           </div>
@@ -2101,11 +2380,11 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
         </header>
 
         {/* Live Offline / Warning / Fullscreen Prompt Banner */}
-        {(!isOnline || liveBanner || examLockedMessage || (config.proctoringEnabled && config.detectFullscreenExit && !isFullscreen)) && (
+        {((!isOnline && !allowOffline) || liveBanner || examLockedMessage || (config.proctoringEnabled && config.detectFullscreenExit && !isFullscreen)) && (
           <div className="sticky top-[60px] z-30 bg-red-600 text-white px-4 py-2 text-xs font-medium text-center flex flex-wrap items-center justify-center gap-2 shadow-md">
-            {!isOnline ? <WifiOff className="w-4 h-4 shrink-0" /> : <AlertTriangle className="w-4 h-4 shrink-0" />}
+            {!isOnline && !allowOffline ? <WifiOff className="w-4 h-4 shrink-0" /> : <AlertTriangle className="w-4 h-4 shrink-0" />}
             <span>
-              {!isOnline
+              {!isOnline && !allowOffline
                 ? 'Connection lost. Internet is required to finish and submit your exam — answers remain safe on screen.'
                 : examLockedMessage || liveBanner || 'Fullscreen proctoring is enabled for this assessment.'}
             </span>
@@ -2126,6 +2405,15 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
                 Enter Fullscreen
               </button>
             )}
+          </div>
+        )}
+
+        {!isOnline && allowOffline && (
+          <div className="bg-amber-500/95 text-slate-950 px-4 py-1.5 text-xs font-medium text-center flex items-center justify-center gap-2">
+            <WifiOff className="w-3.5 h-3.5 shrink-0" />
+            <span>
+              Offline Mode — Answers are saved locally. Submit anytime and your attempt will sync automatically once back online.
+            </span>
           </div>
         )}
 
@@ -2216,17 +2504,28 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
                   key={q.id}
                   style={{
                     backgroundColor: config.showQuestionCardBox !== false ? config.cardSurfaceColor : 'transparent',
+                    borderColor:
+                      config.showQuestionCardBox !== false && !config.enableHighContrastMode
+                        ? hexToRgba(config.textColor, 0.16)
+                        : undefined,
                   }}
-                  className={`p-4 sm:p-7 space-y-5 ${radiusClass} ${
+                  className={`space-y-5 ${radiusClass} ${
                     config.showQuestionCardBox === false
-                      ? 'border-0 shadow-none bg-transparent p-0'
-                      : config.enableHighContrastMode
-                      ? 'border-2 border-slate-900 dark:border-white shadow-sm'
-                      : 'border border-slate-200/80'
+                      ? 'border-0 shadow-none bg-transparent px-0 py-3'
+                      : `p-4 sm:p-7 ${
+                          config.enableHighContrastMode
+                            ? 'border-2 border-slate-900 dark:border-white shadow-sm'
+                            : 'border'
+                        }`
                   } ${config.questionAlignment === 'center' ? 'text-center' : ''}`}
                 >
                   {/* Question Header */}
-                  <div className={`flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200/50 ${config.questionAlignment === 'center' ? 'justify-center' : ''}`}>
+                  <div
+                    style={{ borderColor: hexToRgba(config.textColor, 0.14) }}
+                    className={`flex flex-wrap items-center gap-2 pb-3 border-b ${
+                      config.questionAlignment === 'center' ? 'justify-center flex-col sm:flex-row' : 'justify-between'
+                    }`}
+                  >
                     <div className="flex items-center gap-2 text-xs opacity-70">
                       {config.showQuestionNumbers && (
                         <span className="font-mono font-semibold opacity-100">
@@ -2261,7 +2560,11 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
                             const grade = gradeQuestionAuto(q, answers[q.id], config);
                             setCheckedInline((prev) => ({ ...prev, [q.id]: grade }));
                           }}
-                          className="px-2.5 py-1 text-xs font-medium text-sky-700 border border-sky-200 rounded-md hover:bg-sky-50"
+                          style={{
+                            color: config.primaryAccentColor,
+                            borderColor: hexToRgba(config.primaryAccentColor, 0.35),
+                          }}
+                          className="px-2.5 py-1 text-xs font-medium border rounded-md hover:opacity-90"
                         >
                           Check Answer
                         </button>
@@ -2292,12 +2595,14 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
 
                   {/* Rich Text Question Prompt */}
                   <div
-                    className={`fq-rich-content font-medium leading-relaxed ${config.questionAlignment === 'center' ? 'text-center flex flex-col items-center' : ''}`}
+                    className={`fq-rich-content font-medium leading-relaxed ${
+                      config.questionAlignment === 'center' ? 'text-center flex flex-col items-center' : ''
+                    }`}
                     dangerouslySetInnerHTML={{ __html: sanitizeRichHtml(q.promptHtml) }}
                   />
 
                   {/* Interactive Question Control */}
-                  <div className={config.questionAlignment === 'center' ? 'flex flex-col items-center justify-center' : ''}>
+                  <div className={config.questionAlignment === 'center' ? 'w-full flex flex-col items-center justify-center' : ''}>
                   <QuestionInteractive
                     question={q}
                     config={config}
@@ -2387,13 +2692,19 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
               ) : (
                 <button
                   type="button"
-                  disabled={submitting || !isOnline}
+                  disabled={submitting || (!isOnline && !allowOffline)}
                   onClick={triggerSubmitFlow}
                   style={{ backgroundColor: config.primaryAccentColor }}
                   className="inline-flex items-center gap-1.5 px-4 sm:px-5 min-h-[42px] py-2 text-xs font-semibold text-white rounded-lg disabled:opacity-50"
                 >
                   <Send className="w-4 h-4" />
-                  {!isOnline ? 'Reconnect to Submit' : submitting ? 'Submitting...' : 'Finish & Submit'}
+                  {!isOnline && !allowOffline
+                    ? 'Reconnect to Submit'
+                    : submitting
+                    ? 'Submitting...'
+                    : !isOnline && allowOffline
+                    ? 'Finish & Save Offline'
+                    : 'Finish & Submit'}
                 </button>
               )}
             </div>
@@ -2479,12 +2790,18 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
                 </button>
                 <button
                   type="button"
-                  disabled={submitting || !isOnline}
+                  disabled={submitting || (!isOnline && !allowOffline)}
                   onClick={() => finalizeSubmission(false)}
                   style={{ backgroundColor: config.primaryAccentColor }}
                   className="px-4 min-h-[40px] py-2 text-xs font-semibold text-white rounded-xl disabled:opacity-50"
                 >
-                  {!isOnline ? 'Reconnect to Submit' : submitting ? 'Submitting...' : 'Confirm Final Submit'}
+                  {!isOnline && !allowOffline
+                    ? 'Reconnect to Submit'
+                    : submitting
+                    ? 'Submitting...'
+                    : !isOnline && allowOffline
+                    ? 'Save Offline Submission'
+                    : 'Confirm Final Submit'}
                 </button>
               </div>
             </div>
@@ -2502,13 +2819,82 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
   const heldForApproval = config.requireCreatorApprovalToRelease;
   const pct = finalSubmission.percentage;
   const gradeLetter = letterGrade(pct);
+  const masteryBand = masteryBandLabel(pct, config.passingScorePercent);
+  const accentColor = config.primaryAccentColor || '#0284c7';
+  const accentContrastText = getContrastTextColor(accentColor);
+  const accentSoftBg = hexToRgba(accentColor, 0.1);
+  const accentSoftBorder = hexToRgba(accentColor, 0.28);
+  const subtleThemeBorder = hexToRgba(config.textColor || '#0f172a', 0.14);
+  const scoreAmbientBg = `radial-gradient(at 14% 10%, ${hexToRgba(accentColor, 0.22)} 0px, transparent 52%), radial-gradient(at 86% 88%, ${hexToRgba(accentColor, 0.13)} 0px, transparent 52%)`;
+
+  const mainScoreHeroBanner = (
+    <div
+      style={{
+        background: `linear-gradient(135deg, ${accentColor} 0%, ${hexToRgba(accentColor, 0.84)} 100%)`,
+        color: accentContrastText,
+      }}
+      className={`p-5 sm:p-6 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${radiusClass}`}
+    >
+      <div className="space-y-1">
+        <div className="text-xs font-medium uppercase tracking-wider opacity-85">
+          Main Assessment Score
+        </div>
+        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+          <span className="text-4xl sm:text-5xl font-mono font-bold tabular-nums tracking-tight">
+            {pct}%
+          </span>
+          {config.showPointTotalOnScore !== false && (
+            <span className="text-sm sm:text-base font-mono tabular-nums opacity-90">
+              ({finalSubmission.score} / {finalSubmission.maxScore} pts)
+            </span>
+          )}
+        </div>
+      </div>
+      <div className="flex flex-wrap items-center gap-2.5">
+        {config.showGradeLetterOnScore && (
+          <div
+            style={{
+              backgroundColor: hexToRgba(accentContrastText, 0.14),
+              borderColor: hexToRgba(accentContrastText, 0.28),
+            }}
+            className="px-3.5 py-2 rounded-xl border text-center"
+          >
+            <div className="text-[10px] uppercase tracking-wider opacity-80">Grade</div>
+            <div className="text-xl font-mono font-bold leading-tight">{gradeLetter}</div>
+          </div>
+        )}
+        {config.showPercentileRankOnScore && (
+          <div
+            style={{
+              backgroundColor: hexToRgba(accentContrastText, 0.14),
+              borderColor: hexToRgba(accentContrastText, 0.28),
+            }}
+            className="px-3.5 py-2 rounded-xl border text-center"
+          >
+            <div className="text-[10px] uppercase tracking-wider opacity-80">Mastery</div>
+            <div className="text-sm font-semibold leading-tight mt-0.5">{masteryBand}</div>
+          </div>
+        )}
+        {config.showPassFailVerdict && (
+          <div
+            style={{
+              backgroundColor: hexToRgba(accentContrastText, 0.18),
+              borderColor: hexToRgba(accentContrastText, 0.35),
+            }}
+            className="px-3.5 py-2 rounded-xl border text-xs font-semibold uppercase tracking-wide"
+          >
+            {finalSubmission.passed ? 'Passed' : 'Not Passed'}
+          </div>
+        )}
+      </div>
+    </div>
+  );
 
   return (
     <div
       style={{
         backgroundColor: config.canvasBackgroundColor,
-        backgroundImage:
-          'radial-gradient(at 14% 10%, rgba(125, 211, 252, 0.22) 0px, transparent 50%), radial-gradient(at 86% 88%, rgba(56, 189, 248, 0.14) 0px, transparent 50%)',
+        backgroundImage: scoreAmbientBg,
         color: config.textColor,
         fontFamily: config.fontFamily,
       }}
@@ -2519,33 +2905,53 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
         <div
           style={{
             backgroundColor: config.cardSurfaceColor,
-            borderColor: config.primaryAccentColor,
+            borderColor: accentColor,
           }}
           className={`p-5 sm:p-8 border-2 shadow-md space-y-6 ${radiusClass}`}
         >
           {heldForApproval ? (
             <div className="text-center space-y-3 py-6">
-              <CheckCircle2 className="w-10 h-10 mx-auto text-emerald-600" />
+              <CheckCircle2 className="w-10 h-10 mx-auto" style={{ color: accentColor }} />
               <h2 className="text-2xl font-semibold">Submission Sent to Creator</h2>
               <p className="text-sm opacity-75 max-w-md mx-auto">
                 {config.customCompletionMessage} Final grades will be released after creator review.
               </p>
             </div>
           ) : config.scoreTemplate === 'certificate_award' ? (
-            <div className="border-2 rounded-xl p-8 text-center space-y-5" style={{ borderColor: config.primaryAccentColor }}>
-              <Award className="w-10 h-10 mx-auto" style={{ color: config.primaryAccentColor }} />
-              <div className="text-xs font-medium opacity-60">Certificate of Assessment Completion</div>
+            <div
+              className={`border-2 p-6 sm:p-8 text-center space-y-5 ${radiusClass}`}
+              style={{ borderColor: accentColor, backgroundColor: hexToRgba(accentColor, 0.04) }}
+            >
+              <div
+                className="w-14 h-14 mx-auto rounded-full flex items-center justify-center"
+                style={{ backgroundColor: accentSoftBg, color: accentColor }}
+              >
+                <Award className="w-8 h-8" />
+              </div>
+              <div className="text-xs font-semibold uppercase tracking-widest" style={{ color: accentColor }}>
+                Certificate of Assessment Completion
+              </div>
               <h2 className="text-3xl font-semibold tracking-tight">{finalSubmission.candidateName}</h2>
-              <p className="text-sm opacity-75">
-                Completed <strong>{quiz.title}</strong> with a score of{' '}
-                <span className="font-mono font-semibold" style={{ color: config.primaryAccentColor }}>
+              <p className="text-sm opacity-80">
+                Completed <strong>{quiz.title}</strong>
+              </p>
+              <div
+                style={{
+                  background: `linear-gradient(135deg, ${accentColor} 0%, ${hexToRgba(accentColor, 0.85)} 100%)`,
+                  color: accentContrastText,
+                }}
+                className={`max-w-md mx-auto px-6 py-4 shadow-sm space-y-1 ${radiusClass}`}
+              >
+                <div className="text-[11px] uppercase tracking-wider opacity-85">Official Score</div>
+                <div className="text-3xl sm:text-4xl font-mono font-bold tabular-nums">
                   {config.showPointTotalOnScore !== false
                     ? `${finalSubmission.score} / ${finalSubmission.maxScore} (${pct}%)`
                     : `${pct}%`}
-                </span>
-              </p>
-              <div className="flex flex-wrap justify-center gap-6 pt-3 text-xs font-mono opacity-75">
+                </div>
+              </div>
+              <div className="flex flex-wrap justify-center gap-4 pt-2 text-xs font-mono opacity-85">
                 {config.showGradeLetterOnScore && <span>Grade: {gradeLetter}</span>}
+                {config.showPercentileRankOnScore && <span>Mastery: {masteryBand}</span>}
                 {config.showPassFailVerdict && (
                   <span>Verdict: {finalSubmission.passed ? 'PASSED' : 'NOT PASSED'}</span>
                 )}
@@ -2553,126 +2959,328 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
               </div>
             </div>
           ) : config.scoreTemplate === 'radial_mastery' ? (
-            <div className="flex flex-col sm:flex-row items-center gap-8">
-              <div className="relative w-36 h-36 shrink-0 flex items-center justify-center">
-                <svg className="w-full h-full -rotate-90" viewBox="0 0 120 120">
-                  <circle cx="60" cy="60" r="52" stroke="#e2e8f0" strokeWidth="10" fill="none" />
-                  <circle
-                    cx="60"
-                    cy="60"
-                    r="52"
-                    stroke={config.primaryAccentColor}
-                    strokeWidth="10"
-                    fill="none"
-                    strokeDasharray={`${(pct / 100) * 326.7} 326.7`}
-                    strokeLinecap="round"
-                  />
-                </svg>
-                <div className="absolute inset-0 flex flex-col items-center justify-center">
-                  <span className="text-2xl font-mono font-semibold tabular-nums" style={{ color: config.primaryAccentColor }}>{pct}%</span>
-                  {config.showGradeLetterOnScore && (
-                    <span className="text-xs font-semibold opacity-70">Grade {gradeLetter}</span>
-                  )}
-                </div>
-              </div>
-              <div className="space-y-2 flex-1">
-                <h2 className="text-2xl font-semibold">{quiz.title}</h2>
-                <p className="text-sm opacity-75">
-                  {finalSubmission.candidateName} &middot; {finalSubmission.candidateEmail}
-                </p>
-                <div className="text-sm font-mono tabular-nums pt-1">
-                  {config.showPointTotalOnScore !== false && (
-                    <>
-                      Score: <strong style={{ color: config.primaryAccentColor }}>{finalSubmission.score}</strong> / {finalSubmission.maxScore} pts
-                      {config.showTimeSpentBreakdown && ' · '}
-                    </>
-                  )}
-                  {config.showTimeSpentBreakdown && (
-                    <>Time: {formatClock(finalSubmission.timeSpentSeconds)}</>
-                  )}
-                </div>
-                {config.showPassFailVerdict && (
-                  <div
-                    className={`text-sm font-semibold ${
-                      finalSubmission.passed ? 'text-emerald-600' : 'text-red-600'
-                    }`}
-                  >
-                    {finalSubmission.passed ? 'Passed Assessment' : 'Below Passing Threshold'}
-                  </div>
-                )}
-              </div>
-            </div>
-          ) : (
-            /* precision_ledger, section_breakdown, compact_transcript */
-            <div className="space-y-5">
-              <div className="flex flex-wrap items-start justify-between gap-4 pb-4 border-b border-slate-200/60">
+            <div className="space-y-6">
+              <div className="flex flex-wrap items-start justify-between gap-4 pb-4 border-b" style={{ borderColor: subtleThemeBorder }}>
                 <div>
                   <h2 className="text-2xl font-semibold">{quiz.title}</h2>
-                  <p className="text-xs opacity-70 mt-1">
+                  <p className="text-xs opacity-75 mt-1">
                     {finalSubmission.candidateName} &middot; {finalSubmission.candidateEmail}
                   </p>
                 </div>
                 {config.showPassFailVerdict && (
                   <div
-                    className={`text-sm font-semibold ${
-                      finalSubmission.passed ? 'text-emerald-600' : 'text-red-600'
-                    }`}
+                    style={{
+                      backgroundColor: accentSoftBg,
+                      color: accentColor,
+                      borderColor: accentSoftBorder,
+                    }}
+                    className="px-3 py-1.5 rounded-lg border text-xs font-semibold"
                   >
-                    {finalSubmission.passed ? 'Passed' : 'Not Passed'}
+                    {finalSubmission.passed ? 'Passed Assessment' : 'Below Passing Threshold'}
                   </div>
                 )}
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+              <div className="flex flex-col sm:flex-row items-center gap-6 sm:gap-8">
+                <div className="relative w-40 h-40 shrink-0 flex items-center justify-center">
+                  <svg className="w-full h-full -rotate-90" viewBox="0 0 120 120">
+                    <circle
+                      cx="60"
+                      cy="60"
+                      r="52"
+                      stroke={hexToRgba(config.textColor || '#0f172a', 0.14)}
+                      strokeWidth="10"
+                      fill="none"
+                    />
+                    <circle
+                      cx="60"
+                      cy="60"
+                      r="52"
+                      stroke={accentColor}
+                      strokeWidth="10"
+                      fill="none"
+                      strokeDasharray={`${(pct / 100) * 326.7} 326.7`}
+                      strokeLinecap="round"
+                    />
+                  </svg>
+                  <div className="absolute inset-0 flex flex-col items-center justify-center">
+                    <span className="text-3xl font-mono font-bold tabular-nums" style={{ color: accentColor }}>
+                      {pct}%
+                    </span>
+                    {config.showGradeLetterOnScore && (
+                      <span className="text-xs font-semibold opacity-75">Grade {gradeLetter}</span>
+                    )}
+                  </div>
+                </div>
+
+                <div
+                  style={{
+                    background: `linear-gradient(135deg, ${accentColor} 0%, ${hexToRgba(accentColor, 0.85)} 100%)`,
+                    color: accentContrastText,
+                  }}
+                  className={`flex-1 w-full p-5 sm:p-6 space-y-3 shadow-sm ${radiusClass}`}
+                >
+                  <div className="text-xs uppercase tracking-wider opacity-85">Main Score Summary</div>
+                  {config.showPointTotalOnScore !== false && (
+                    <div className="text-3xl font-mono font-bold tabular-nums">
+                      {finalSubmission.score} / {finalSubmission.maxScore} pts
+                    </div>
+                  )}
+                  <div className="flex flex-wrap items-center gap-3 text-xs font-mono opacity-90">
+                    {config.showTimeSpentBreakdown && (
+                      <span>Time: {formatClock(finalSubmission.timeSpentSeconds)}</span>
+                    )}
+                    {config.showPercentileRankOnScore && <span>&middot; Mastery: {masteryBand}</span>}
+                    {config.showCertificateSerial && <span>&middot; ID: {finalSubmission.id}</span>}
+                  </div>
+                </div>
+              </div>
+              <p className="text-xs opacity-75">{config.customCompletionMessage}</p>
+            </div>
+          ) : config.scoreTemplate === 'section_breakdown' ? (
+            <div className="space-y-5">
+              <div className="flex flex-wrap items-start justify-between gap-4">
+                <div>
+                  <h2 className="text-2xl font-semibold">{quiz.title}</h2>
+                  <p className="text-xs opacity-75 mt-1">
+                    {finalSubmission.candidateName} &middot; {finalSubmission.candidateEmail}
+                  </p>
+                </div>
+                {config.showTimeSpentBreakdown && (
+                  <div
+                    style={{ borderColor: subtleThemeBorder }}
+                    className="px-3 py-1.5 rounded-lg border text-xs font-mono tabular-nums opacity-85"
+                  >
+                    Time: {formatClock(finalSubmission.timeSpentSeconds)}
+                  </div>
+                )}
+              </div>
+
+              {mainScoreHeroBanner}
+
+              <div className="space-y-2.5 pt-1">
+                <div className="text-xs font-semibold uppercase tracking-wider opacity-70">
+                  Item-by-Item Accuracy Breakdown
+                </div>
+                <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+                  {activeQuestions.map((q, idx) => {
+                    const g = finalSubmission.grades[q.id];
+                    const earned = g?.earnedPoints ?? 0;
+                    const max = g?.maxPoints || q.points || 1;
+                    const itemPct = Math.max(0, Math.min(100, Math.round((earned / max) * 100)));
+                    return (
+                      <div
+                        key={q.id}
+                        style={{ backgroundColor: accentSoftBg, borderColor: accentSoftBorder }}
+                        className="p-3 rounded-xl border space-y-1.5"
+                      >
+                        <div className="flex items-center justify-between text-xs gap-2">
+                          <span className="font-medium truncate">
+                            Q{idx + 1}. {stripHtmlToText(q.promptHtml).slice(0, 65) || 'Question'}
+                          </span>
+                          <span className="font-mono font-semibold tabular-nums shrink-0" style={{ color: accentColor }}>
+                            {earned} / {max} pts
+                          </span>
+                        </div>
+                        <div
+                          className="h-1.5 w-full rounded-full overflow-hidden"
+                          style={{ backgroundColor: hexToRgba(config.textColor || '#0f172a', 0.12) }}
+                        >
+                          <div
+                            className="h-full rounded-full transition-all"
+                            style={{ width: `${itemPct}%`, backgroundColor: accentColor }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+              <p className="text-xs opacity-75">{config.customCompletionMessage}</p>
+            </div>
+          ) : config.scoreTemplate === 'compact_transcript' ? (
+            <div className="space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b" style={{ borderColor: subtleThemeBorder }}>
+                <div>
+                  <div className="text-[11px] font-mono uppercase tracking-wider" style={{ color: accentColor }}>
+                    Assessment Transcript Receipt
+                  </div>
+                  <h2 className="text-xl font-semibold mt-0.5">{quiz.title}</h2>
+                </div>
+                {config.showCertificateSerial && (
+                  <span className="text-xs font-mono opacity-70">Ref: {finalSubmission.id}</span>
+                )}
+              </div>
+
+              {mainScoreHeroBanner}
+
+              <div
+                style={{ borderColor: subtleThemeBorder, backgroundColor: hexToRgba(accentColor, 0.05) }}
+                className={`border divide-y text-xs ${radiusClass}`}
+              >
+                <div className="px-4 py-2.5 flex justify-between gap-2" style={{ borderColor: subtleThemeBorder }}>
+                  <span className="opacity-70">Candidate</span>
+                  <span className="font-medium">{finalSubmission.candidateName} ({finalSubmission.candidateEmail})</span>
+                </div>
                 {config.showPointTotalOnScore !== false && (
-                  <div>
-                    <div className="text-xs opacity-65">Final Score</div>
-                    <div className="text-2xl font-mono font-semibold tabular-nums mt-0.5" style={{ color: config.primaryAccentColor }}>
+                  <div className="px-4 py-2.5 flex justify-between gap-2" style={{ borderColor: subtleThemeBorder }}>
+                    <span className="opacity-70">Points Earned</span>
+                    <span className="font-mono font-semibold" style={{ color: accentColor }}>
+                      {finalSubmission.score} / {finalSubmission.maxScore}
+                    </span>
+                  </div>
+                )}
+                <div className="px-4 py-2.5 flex justify-between gap-2" style={{ borderColor: subtleThemeBorder }}>
+                  <span className="opacity-70">Percentage</span>
+                  <span className="font-mono font-semibold" style={{ color: accentColor }}>{pct}%</span>
+                </div>
+                {config.showTimeSpentBreakdown && (
+                  <div className="px-4 py-2.5 flex justify-between gap-2" style={{ borderColor: subtleThemeBorder }}>
+                    <span className="opacity-70">Elapsed Duration</span>
+                    <span className="font-mono">{formatClock(finalSubmission.timeSpentSeconds)}</span>
+                  </div>
+                )}
+              </div>
+
+              <p className="text-xs opacity-75">{config.customCompletionMessage}</p>
+            </div>
+          ) : (
+            /* precision_ledger (default) */
+            <div className="space-y-5">
+              <div className="flex flex-wrap items-start justify-between gap-4 pb-4 border-b" style={{ borderColor: subtleThemeBorder }}>
+                <div>
+                  <h2 className="text-2xl font-semibold">{quiz.title}</h2>
+                  <p className="text-xs opacity-75 mt-1">
+                    {finalSubmission.candidateName} &middot; {finalSubmission.candidateEmail}
+                  </p>
+                </div>
+                {config.showCertificateSerial && (
+                  <span
+                    style={{ backgroundColor: accentSoftBg, color: accentColor, borderColor: accentSoftBorder }}
+                    className="px-2.5 py-1 rounded-md border text-[11px] font-mono"
+                  >
+                    ID: {finalSubmission.id}
+                  </span>
+                )}
+              </div>
+
+              {mainScoreHeroBanner}
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
+                {config.showPointTotalOnScore !== false && (
+                  <div
+                    style={{ backgroundColor: accentSoftBg, borderColor: accentSoftBorder }}
+                    className={`p-3.5 border ${radiusClass}`}
+                  >
+                    <div className="text-xs opacity-70">Final Score</div>
+                    <div className="text-xl font-mono font-semibold tabular-nums mt-0.5" style={{ color: accentColor }}>
                       {finalSubmission.score} / {finalSubmission.maxScore}
                     </div>
                   </div>
                 )}
-                <div>
-                  <div className="text-xs opacity-65">Percentage</div>
-                  <div className="text-2xl font-mono font-semibold tabular-nums mt-0.5" style={{ color: config.primaryAccentColor }}>{pct}%</div>
+                <div
+                  style={{ backgroundColor: accentSoftBg, borderColor: accentSoftBorder }}
+                  className={`p-3.5 border ${radiusClass}`}
+                >
+                  <div className="text-xs opacity-70">Percentage</div>
+                  <div className="text-xl font-mono font-semibold tabular-nums mt-0.5" style={{ color: accentColor }}>
+                    {pct}%
+                  </div>
                 </div>
                 {config.showGradeLetterOnScore && (
-                  <div>
-                    <div className="text-xs opacity-65">Grade</div>
-                    <div className="text-2xl font-mono font-semibold mt-0.5" style={{ color: config.primaryAccentColor }}>{gradeLetter}</div>
+                  <div
+                    style={{ backgroundColor: accentSoftBg, borderColor: accentSoftBorder }}
+                    className={`p-3.5 border ${radiusClass}`}
+                  >
+                    <div className="text-xs opacity-70">Grade</div>
+                    <div className="text-xl font-mono font-semibold mt-0.5" style={{ color: accentColor }}>
+                      {gradeLetter}
+                    </div>
                   </div>
                 )}
                 {config.showTimeSpentBreakdown && (
-                  <div>
-                    <div className="text-xs opacity-65">Time Spent</div>
-                    <div className="text-2xl font-mono font-semibold tabular-nums mt-0.5">
+                  <div
+                    style={{ backgroundColor: accentSoftBg, borderColor: accentSoftBorder }}
+                    className={`p-3.5 border ${radiusClass}`}
+                  >
+                    <div className="text-xs opacity-70">Time Spent</div>
+                    <div className="text-xl font-mono font-semibold tabular-nums mt-0.5">
                       {formatClock(finalSubmission.timeSpentSeconds)}
                     </div>
                   </div>
                 )}
               </div>
 
-              <p className="text-xs opacity-75 pt-2">{config.customCompletionMessage}</p>
+              <p className="text-xs opacity-75 pt-1">{config.customCompletionMessage}</p>
             </div>
           )}
 
           {aiFeedbackText && (
-            <div className="p-4 rounded-lg bg-sky-50 text-sky-950 border border-sky-200 text-sm space-y-1">
-              <div className="text-xs font-semibold">Frost AI Performance Summary</div>
+            <div
+              style={{
+                backgroundColor: accentSoftBg,
+                borderColor: accentSoftBorder,
+                color: config.textColor,
+              }}
+              className={`p-4 border text-sm space-y-1 ${radiusClass}`}
+            >
+              <div className="text-xs font-semibold" style={{ color: accentColor }}>
+                Frost AI Performance Summary
+              </div>
               <p className="leading-relaxed">{aiFeedbackText}</p>
             </div>
           )}
 
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-slate-200/60">
+          {savedOfflinePending && (
+            <div className="p-3.5 rounded-xl border border-amber-300 bg-amber-50 text-amber-900 text-xs flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-start gap-2">
+                <WifiOff className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>
+                  <strong>Saved Offline on This Device:</strong> Your score is finalized locally and your responses are queued to upload automatically once internet returns.
+                </span>
+              </div>
+              {isOnline && (
+                <button
+                  type="button"
+                  disabled={syncingPendingNow}
+                  onClick={async () => {
+                    setSyncingPendingNow(true);
+                    try {
+                      await flushPendingSubmissions((syncedSub) => {
+                        if (syncedSub.id === finalSubmission.id) {
+                          setSavedOfflinePending(false);
+                          void onSubmitted?.(syncedSub);
+                        }
+                      });
+                    } finally {
+                      setSyncingPendingNow(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 font-semibold text-white bg-amber-700 hover:bg-amber-800 rounded-lg disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${syncingPendingNow ? 'animate-spin' : ''}`} />
+                  {syncingPendingNow ? 'Syncing...' : 'Sync Now'}
+                </button>
+              )}
+            </div>
+          )}
+
+          <div
+            style={{ borderColor: subtleThemeBorder }}
+            className="flex flex-wrap items-center justify-between gap-3 pt-4 border-t"
+          >
             <div className="text-xs opacity-65">
-              Results delivered immediately to quiz creator analytics.
+              {savedOfflinePending
+                ? 'Queued offline — will deliver to creator analytics automatically when back online.'
+                : 'Results delivered immediately to quiz creator analytics.'}
             </div>
             <div className="flex items-center gap-2.5">
               {config.allowCandidateDownloadSummary && (
                 <button
                   type="button"
                   onClick={() => window.print()}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium border border-slate-300/80 rounded-lg"
+                  style={{ borderColor: subtleThemeBorder }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium border rounded-lg hover:opacity-80"
                 >
                   <Printer className="w-3.5 h-3.5" />
                   Print Summary
@@ -2682,8 +3290,8 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
                 <button
                   type="button"
                   onClick={onExit}
-                  style={{ backgroundColor: config.primaryAccentColor }}
-                  className="px-4 py-2 text-xs font-semibold text-white rounded-lg"
+                  style={{ backgroundColor: accentColor, color: accentContrastText }}
+                  className="px-4 py-2 text-xs font-semibold rounded-lg hover:opacity-95"
                 >
                   Return to Dashboard
                 </button>
@@ -2704,15 +3312,18 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
                   return (
                     <div
                       key={q.id}
-                      style={{ backgroundColor: config.cardSurfaceColor }}
-                      className={`p-5 border border-slate-200/80 space-y-3 ${radiusClass}`}
+                      style={{
+                        backgroundColor: config.cardSurfaceColor,
+                        borderColor: subtleThemeBorder,
+                      }}
+                      className={`p-5 border space-y-3 ${radiusClass}`}
                     >
                       <div className="flex items-center justify-between text-xs">
-                        <span className="font-mono font-semibold">
+                        <span className="font-mono font-semibold" style={{ color: accentColor }}>
                           Q{idx + 1} · {g?.isCorrect ? 'Correct' : g?.isPartial ? 'Partial Credit' : g?.needsManualReview ? 'Pending Review' : 'Incorrect'}
                         </span>
                         {config.showPerQuestionScoreInReview && g && (
-                          <span className="font-mono tabular-nums font-semibold">
+                          <span className="font-mono tabular-nums font-semibold" style={{ color: accentColor }}>
                             {g.earnedPoints} / {g.maxPoints} pts
                           </span>
                         )}
@@ -2722,13 +3333,14 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
                         dangerouslySetInnerHTML={{ __html: sanitizeRichHtml(q.promptHtml) }}
                       />
                       {config.showCorrectAnswerKey && (
-                        <div className="text-xs opacity-80">
+                        <div className="text-xs opacity-85">
                           <strong>Expected Key:</strong> {getExpectedAnswerPreview(q)}
                         </div>
                       )}
                       {config.showDetailedExplanation && q.correctionHtml && (
                         <div
-                          className="fq-rich-content text-xs opacity-85 pt-2 border-t border-slate-200/60"
+                          style={{ borderColor: subtleThemeBorder }}
+                          className="fq-rich-content text-xs opacity-85 pt-2 border-t"
                           dangerouslySetInnerHTML={{ __html: sanitizeRichHtml(q.correctionHtml) }}
                         />
                       )}

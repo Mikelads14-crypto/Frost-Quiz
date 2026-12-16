@@ -213,6 +213,7 @@ export const DEFAULT_QUIZ_CONFIG: QuizConfig = {
   anonymizeCandidateInExport: false,
   collectBrowserEnvironmentMeta: true,
   warnOnPageUnloadDuringExam: true,
+  allowOfflineAccess: true,
 };
 
 export type ConfigFieldType =
@@ -244,7 +245,7 @@ export interface ConfigSectionSpec {
   fields: ConfigFieldSpec[];
 }
 
-// 10 Sections x 13 Configs = 130 Complete Working Configurations
+// 10 Sections of Complete Working Configurations
 export const QUIZ_CONFIG_SECTIONS: ConfigSectionSpec[] = [
   {
     id: 'timing',
@@ -386,9 +387,25 @@ export const QUIZ_CONFIG_SECTIONS: ConfigSectionSpec[] = [
   },
   {
     id: 'layout',
-    title: 'Pagination, Radio Style & Crosscheck',
-    description: 'Any pagination count, vertical/horizontal/grid radio styles, and pre-submission crosscheck.',
+    title: 'Pagination, Question Card & Alignment',
+    description: 'Pagination count, question card boxes, left/center alignment, radio styles, and crosscheck.',
     fields: [
+      {
+        key: 'showQuestionCardBox',
+        label: 'Include Question Card Boxes',
+        description: 'Wrap each question inside a styled surface card with borders and padding, or display cleanly unboxed.',
+        type: 'toggle',
+      },
+      {
+        key: 'questionAlignment',
+        label: 'Question Content Alignment',
+        description: 'Align question headers, prompts, and interactive answer controls to the left or centered.',
+        type: 'select',
+        options: [
+          { value: 'left', label: 'Left Aligned' },
+          { value: 'center', label: 'Center Aligned' },
+        ],
+      },
       {
         key: 'paginationMode',
         label: 'Pagination Mode',
@@ -532,6 +549,7 @@ export const QUIZ_CONFIG_SECTIONS: ConfigSectionSpec[] = [
         type: 'select',
         options: [
           { value: 'frost-1.5', label: 'Frost 1.5 (Recommended)' },
+          { value: 'cool-2.0', label: 'Cool 2.0 (Advanced Reasoning)' },
           { value: 'glace-1.0', label: 'Glace 1.0' },
           { value: 'sub-zero-0.5', label: 'Sub Zero 0.5' },
         ],
@@ -643,6 +661,7 @@ export const QUIZ_CONFIG_SECTIONS: ConfigSectionSpec[] = [
       { key: 'anonymizeCandidateInExport', label: 'Mask Emails in CSV Exports', description: 'Partially redact candidate email addresses when downloading reports.', type: 'toggle' },
       { key: 'collectBrowserEnvironmentMeta', label: 'Record Browser Metadata', description: 'Include viewport and user-agent summary in submission telemetry.', type: 'toggle' },
       { key: 'warnOnPageUnloadDuringExam', label: 'Warn Before Closing Exam Tab', description: 'Prompt browser confirmation if the examinee tries to refresh or close mid-exam.', type: 'toggle' },
+      { key: 'allowOfflineAccess', label: 'Allow Offline & Online Access', description: 'Allow candidates to start and finish cached quizzes offline, syncing submissions automatically when reconnected.', type: 'toggle' },
     ],
   },
 ];

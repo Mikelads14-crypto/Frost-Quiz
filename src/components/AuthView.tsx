@@ -7,9 +7,12 @@ import {
   updateProfile,
 } from 'firebase/auth';
 import { auth, googleProvider, FIREBASE_PROJECT_ID } from '../firebase';
-import { ArrowRight, Mail, Lock, User, CheckCircle2, AlertCircle, KeyRound, Sun, Moon } from 'lucide-react';
+import { ArrowRight, Mail, Lock, User, CheckCircle2, AlertCircle, KeyRound, Sun, Moon, WifiOff, ExternalLink } from 'lucide-react';
 import { FrostLogo } from './FrostLogo';
 import { TOTAL_CONFIG_COUNT } from '../data/quizConfigs';
+import { QuizDocument } from '../types';
+import { getAllCachedOfflineQuizzes } from '../utils/offlineQuizSync';
+import { useOnlineStatus } from '../hooks/useOnlineStatus';
 
 type AuthMode = 'login' | 'signup' | 'recovery';
 
@@ -17,9 +20,17 @@ interface AuthViewProps {
   onSuccess?: () => void;
   darkMode?: boolean;
   onToggleDarkMode?: () => void;
+  onOpenOfflineQuiz?: (quiz: QuizDocument) => void;
 }
 
-export const AuthView: React.FC<AuthViewProps> = ({ onSuccess, darkMode = false, onToggleDarkMode }) => {
+export const AuthView: React.FC<AuthViewProps> = ({
+  onSuccess,
+  darkMode = false,
+  onToggleDarkMode,
+  onOpenOfflineQuiz,
+}) => {
+  const isOnline = useOnlineStatus();
+  const cachedOfflineQuizzes = !isOnline ? getAllCachedOfflineQuizzes() : [];
   const [mode, setMode] = useState<AuthMode>('login');
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
@@ -425,6 +436,35 @@ export const AuthView: React.FC<AuthViewProps> = ({ onSuccess, darkMode = false,
             >
               Back to Log In
             </button>
+          )}
+
+          {!isOnline && cachedOfflineQuizzes.length > 0 && onOpenOfflineQuiz && (
+            <div className="pt-4 border-t border-slate-200/70 dark:border-slate-800 space-y-2.5">
+              <div className="flex items-center gap-2 text-xs font-semibold text-amber-700 dark:text-amber-300">
+                <WifiOff className="w-3.5 h-3.5 shrink-0" />
+                <span>Offline Mode — Saved Quizzes Available</span>
+              </div>
+              <div className="space-y-2 max-h-44 overflow-y-auto">
+                {cachedOfflineQuizzes.map((qz) => (
+                  <button
+                    key={qz.id}
+                    type="button"
+                    onClick={() => onOpenOfflineQuiz(qz)}
+                    className="w-full flex items-center justify-between gap-2 px-3 py-2 text-left fq-frost-soft rounded-xl hover:bg-white/80 dark:hover:bg-slate-800/70 transition-colors"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                        {qz.title}
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {qz.questions.length} questions
+                      </div>
+                    </div>
+                    <ExternalLink className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+                  </button>
+                ))}
+              </div>
+            </div>
           )}
         </div>
       </div>

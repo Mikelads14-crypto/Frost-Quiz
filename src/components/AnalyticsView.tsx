@@ -652,9 +652,14 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
                         </button>
                         <button
                           type="button"
-                          onClick={() => onDeleteSubmission(sub.quizId, sub.id)}
+                          onClick={async () => {
+                            await onDeleteSubmission(sub.quizId, sub.id);
+                            if (inspectingSub?.id === sub.id) {
+                              setInspectingSub(null);
+                            }
+                          }}
                           className="p-1.5 text-slate-400 hover:text-red-600 rounded-lg"
-                          title="Delete submission"
+                          title="Delete submission and allow user to retake"
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>

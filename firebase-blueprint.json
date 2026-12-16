@@ -158,6 +158,32 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "geminiApiKey", "updatedAt"]
+    },
+    "AttemptReceipt": {
+      "title": "AttemptReceipt",
+      "description": "Non-PII existence marker paired atomically with a submission so deleted responses immediately restore candidate access.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "quizId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "quizOwnerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "quizId", "quizOwnerId", "createdAt"]
+    },
+    "RetakeGrant": {
+      "title": "RetakeGrant",
+      "description": "Non-PII SHA-256 keyed retake timestamp written when a creator deletes a candidate submission.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "quizId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "quizOwnerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "grantedAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "quizId", "quizOwnerId", "grantedAtMs", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -172,6 +198,14 @@
     "/quizzes/{quizId}/submissions/{submissionId}": {
       "schema": { "$ref": "#/entities/Submission" },
       "description": "Candidate submissions and proctoring telemetry under a parent quiz."
+    },
+    "/quizzes/{quizId}/attemptReceipts/{receiptId}": {
+      "schema": { "$ref": "#/entities/AttemptReceipt" },
+      "description": "Non-PII attempt existence receipt deleted alongside submissions to restore quiz retake access."
+    },
+    "/quizzes/{quizId}/retakeGrants/{grantId}": {
+      "schema": { "$ref": "#/entities/RetakeGrant" },
+      "description": "Non-PII retake timestamp grants keyed by SHA-256 hash when a creator deletes a response."
     },
     "/users/{userId}/frostChats/{chatId}": {
       "schema": { "$ref": "#/entities/FrostChat" },

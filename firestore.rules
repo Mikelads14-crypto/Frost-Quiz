@@ -280,6 +280,32 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidAttemptReceipt(data, quizId, receiptId) {
+      return data.keys().hasAll(['id', 'quizId', 'quizOwnerId', 'createdAt'])
+        && data.keys().hasOnly(['id', 'quizId', 'quizOwnerId', 'createdAt'])
+        && data.id == receiptId
+        && isValidId(data.id)
+        && data.quizId == quizId
+        && isValidId(data.quizId)
+        && isValidId(data.quizOwnerId)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidRetakeGrant(data, quizId, grantId) {
+      return data.keys().hasAll(['id', 'quizId', 'quizOwnerId', 'grantedAtMs', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'quizId', 'quizOwnerId', 'grantedAtMs', 'createdAt', 'updatedAt'])
+        && data.id == grantId
+        && isValidId(data.id)
+        && data.quizId == quizId
+        && isValidId(data.quizId)
+        && data.quizOwnerId == request.auth.uid
+        && isValidId(data.quizOwnerId)
+        && data.grantedAtMs is int
+        && data.grantedAtMs >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // Collection: /users/{userId}
     match /users/{userId} {
       allow get: if (isOwner(userId) || isAdmin()) && isValidId(userId);
@@ -416,6 +442,80 @@ service cloud.firestore {
         allow delete: if isSignedIn()
           && isValidId(quizId)
           && isValidId(submissionId)
+          && existing().quizOwnerId == request.auth.uid;
+      }
+
+      // Subcollection: /quizzes/{quizId}/attemptReceipts/{receiptId} (Non-PII existence receipt)
+      match /attemptReceipts/{receiptId} {
+        function getReceiptParentQuiz() {
+          return get(/databases/$(database)/documents/quizzes/$(quizId)).data;
+        }
+
+        function receiptParentQuizExists() {
+          return exists(/databases/$(database)/documents/quizzes/$(quizId));
+        }
+
+        allow get: if isValidId(quizId) && isValidId(receiptId);
+        allow list: if false;
+
+        allow create: if isValidId(quizId)
+          && isValidId(receiptId)
+          && isValidAttemptReceipt(incoming(), quizId, receiptId)
+          && incoming().createdAt == request.time
+          && receiptParentQuizExists()
+          && incoming().quizOwnerId == getReceiptParentQuiz().ownerId
+          && existsAfter(/databases/$(database)/documents/quizzes/$(quizId)/submissions/$(receiptId))
+          && (
+            (isSignedIn() && getReceiptParentQuiz().ownerId == request.auth.uid) ||
+            getReceiptParentQuiz().status == 'published'
+          );
+
+        allow update: if false;
+
+        allow delete: if isSignedIn()
+          && isValidId(quizId)
+          && isValidId(receiptId)
+          && existing().quizOwnerId == request.auth.uid;
+      }
+
+      // Subcollection: /quizzes/{quizId}/retakeGrants/{grantId} (Non-PII SHA-256 retake grant)
+      match /retakeGrants/{grantId} {
+        function getGrantParentQuiz() {
+          return get(/databases/$(database)/documents/quizzes/$(quizId)).data;
+        }
+
+        function grantParentQuizExists() {
+          return exists(/databases/$(database)/documents/quizzes/$(quizId));
+        }
+
+        allow get: if isValidId(quizId) && isValidId(grantId);
+        allow list: if false;
+
+        allow create: if isSignedIn()
+          && isValidId(quizId)
+          && isValidId(grantId)
+          && isValidRetakeGrant(incoming(), quizId, grantId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && grantParentQuizExists()
+          && getGrantParentQuiz().ownerId == request.auth.uid;
+
+        allow update: if isSignedIn()
+          && isValidId(quizId)
+          && isValidId(grantId)
+          && resource != null
+          && isValidRetakeGrant(incoming(), quizId, grantId)
+          && existing().quizOwnerId == request.auth.uid
+          && incoming().id == existing().id
+          && incoming().quizId == existing().quizId
+          && incoming().quizOwnerId == existing().quizOwnerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['grantedAtMs', 'updatedAt']);
+
+        allow delete: if isSignedIn()
+          && isValidId(quizId)
+          && isValidId(grantId)
           && existing().quizOwnerId == request.auth.uid;
       }
     }

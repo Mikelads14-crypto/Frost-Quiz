@@ -33,6 +33,7 @@ import {
   restoreFromFirestore,
   sanitizeForFirestore,
   sanitizeSlugId,
+  sha256Hex,
   slugifyTitle,
 } from './utils/sanitize';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -45,6 +46,16 @@ import { AnalyticsView } from './components/AnalyticsView';
 import { AdminConsoleView } from './components/AdminConsoleView';
 import { FrostLogo } from './components/FrostLogo';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
+import {
+  flushPendingSubmissions,
+  getCachedPublicQuiz,
+  getPendingSubmissions,
+  PENDING_SUBMISSIONS_EVENT,
+  removeCachedPublicQuiz,
+  removePendingSubmission,
+  saveCachedPublicQuiz,
+  saveCachedQuizzesBulk,
+} from './utils/offlineQuizSync';
 import {
   LayoutDashboard,
   FileText,
@@ -332,6 +343,7 @@ function FrostQuizApp() {
   const [saveQuizError, setSaveQuizError] = useState<string | null>(null);
   const [syncingOffline, setSyncingOffline] = useState(false);
   const [pendingOpsCount, setPendingOpsCount] = useState(0);
+  const [pendingSubsCount, setPendingSubsCount] = useState(() => getPendingSubmissions().length);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [copiedQuizId, setCopiedQuizId] = useState<string | null>(null);
@@ -489,37 +501,67 @@ function FrostQuizApp() {
     }
   }, []);
 
-  // Resolve direct public quiz link (/?q=..., /q/..., /?take=..., /?assessment=...) via Firestore
+  // Resolve direct public quiz link (/?q=..., /q/..., /?take=..., /?assessment=...) via Firestore or offline cache
   useEffect(() => {
     if (!publicLinkCode) return;
     let cancelled = false;
     setPublicLoading(true);
     setPublicError(null);
 
-    if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      setPublicError('You are currently offline. An active internet connection is required to start and finish exams.');
+    const params = new URLSearchParams(window.location.search);
+    const assessmentHint = params.get('assessment');
+    const directId = assessmentHint || publicLinkCode;
+
+    const tryResolveFromOfflineCache = (): boolean => {
+      const cached = getCachedPublicQuiz(publicLinkCode, assessmentHint);
+      if (!cached || cancelled) return false;
+      if (cached.config?.allowOfflineAccess === false) {
+        setPublicError(
+          'Offline access is disabled for this assessment. An active internet connection is required to start and finish it.'
+        );
+        setPublicLoading(false);
+        return true;
+      }
+      setPublicQuiz(cached);
       setPublicLoading(false);
+      return true;
+    };
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      if (!tryResolveFromOfflineCache() && !cancelled) {
+        setPublicError(
+          'You are currently offline and this assessment has not been cached on this device yet. Open this link once while online to enable offline access.'
+        );
+        setPublicLoading(false);
+      }
       return;
     }
 
     (async () => {
-      try {
-        const params = new URLSearchParams(window.location.search);
-        const assessmentHint = params.get('assessment');
-        const directId = assessmentHint || publicLinkCode;
+      const acceptResolvedQuiz = (raw: QuizDocument, overrideId?: string) => {
+        const qData = restoreFromFirestore(raw);
+        const normalized: QuizDocument = {
+          ...qData,
+          ...(overrideId ? { id: overrideId } : {}),
+          questions: Array.isArray(qData.questions) ? qData.questions : [],
+          config: { ...DEFAULT_QUIZ_CONFIG, ...(qData.config || {}) },
+        };
+        if (normalized.config.allowOfflineAccess !== false) {
+          saveCachedPublicQuiz(normalized);
+        }
+        if (!cancelled) {
+          setPublicQuiz(normalized);
+          setPublicLoading(false);
+        }
+      };
 
+      try {
         // 1. Direct Firestore get by quizId (published quiz)
         if (/^[a-zA-Z0-9_-]{1,128}$/.test(directId)) {
           try {
             const directSnap = await getDoc(doc(db, 'quizzes', directId));
             if (!cancelled && directSnap.exists()) {
-              const qData = restoreFromFirestore(directSnap.data() as QuizDocument);
-              setPublicQuiz({
-                ...qData,
-                id: directSnap.id,
-                config: { ...DEFAULT_QUIZ_CONFIG, ...(qData.config || {}) },
-              });
-              setPublicLoading(false);
+              acceptResolvedQuiz(directSnap.data() as QuizDocument, directSnap.id);
               return;
             }
           } catch {}
@@ -533,13 +575,7 @@ function FrostQuizApp() {
             if (targetQuizId && /^[a-zA-Z0-9_-]{1,128}$/.test(targetQuizId)) {
               const quizSnap = await getDoc(doc(db, 'quizzes', targetQuizId));
               if (!cancelled && quizSnap.exists()) {
-                const qData = restoreFromFirestore(quizSnap.data() as QuizDocument);
-                setPublicQuiz({
-                  ...qData,
-                  id: quizSnap.id,
-                  config: { ...DEFAULT_QUIZ_CONFIG, ...(qData.config || {}) },
-                });
-                setPublicLoading(false);
+                acceptResolvedQuiz(quizSnap.data() as QuizDocument, quizSnap.id);
                 return;
               }
             }
@@ -552,29 +588,28 @@ function FrostQuizApp() {
           if (res.ok) {
             const data = await res.json();
             if (!cancelled && data?.quiz) {
-              const qData = restoreFromFirestore(data.quiz as QuizDocument);
-              setPublicQuiz({
-                ...qData,
-                config: { ...DEFAULT_QUIZ_CONFIG, ...(qData.config || {}) },
-              });
-              setPublicLoading(false);
+              acceptResolvedQuiz(data.quiz as QuizDocument);
               return;
             }
           }
         } catch {}
 
+        // 4. Fallback to offline cache if connectivity dropped mid-request
+        if (tryResolveFromOfflineCache()) return;
+
         if (!cancelled) {
           setPublicError(
             !navigator.onLine
-              ? 'You are currently offline. An active internet connection is required to start and finish exams.'
+              ? 'You are currently offline and this assessment has not been cached on this device yet. Open this link once while online to enable offline access.'
               : 'This quiz link could not be found or has been unpublished by its creator.'
           );
         }
       } catch {
+        if (tryResolveFromOfflineCache()) return;
         if (!cancelled) {
           setPublicError(
             !navigator.onLine
-              ? 'You are currently offline. An active internet connection is required to start and finish exams.'
+              ? 'You are currently offline and this assessment has not been cached on this device yet. Open this link once while online to enable offline access.'
               : 'Unable to load this quiz link. Please ask the creator to verify it is published.'
           );
         }
@@ -588,11 +623,49 @@ function FrostQuizApp() {
     };
   }, [publicLinkCode]);
 
+  // Keep queued offline submission counter reactive across tabs/events
+  useEffect(() => {
+    const refreshPendingCount = () => {
+      setPendingSubsCount(getPendingSubmissions().length);
+    };
+    window.addEventListener(PENDING_SUBMISSIONS_EVENT, refreshPendingCount);
+    window.addEventListener('storage', refreshPendingCount);
+    return () => {
+      window.removeEventListener(PENDING_SUBMISSIONS_EVENT, refreshPendingCount);
+      window.removeEventListener('storage', refreshPendingCount);
+    };
+  }, []);
 
+  // Automatically flush any queued offline exam submissions whenever internet returns
+  useEffect(() => {
+    if (!isOnline) return;
+    let cancelled = false;
+    void flushPendingSubmissions((syncedSub) => {
+      if (cancelled) return;
+      if (user && syncedSub.quizOwnerId === user.uid) {
+        setSubmissions((prev) =>
+          prev.some((s) => s.id === syncedSub.id) ? prev : [syncedSub, ...prev]
+        );
+      }
+    }).then(({ syncedCount }) => {
+      if (!cancelled && syncedCount > 0) {
+        showToast(
+          `Synced ${syncedCount} offline exam submission${syncedCount === 1 ? '' : 's'} to cloud.`
+        );
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOnline, user, showToast]);
 
-  // Refresh all submissions across the creator's quizzes
+  // Refresh all submissions across the creator's quizzes (including queued offline items)
   const refreshSubmissions = useCallback(async (quizList: QuizDocument[], uid: string) => {
+    if (typeof navigator === 'undefined' || navigator.onLine) {
+      await flushPendingSubmissions();
+    }
     const allSubs: SubmissionDocument[] = [];
+    const seenIds = new Set<string>();
     for (const qz of quizList) {
       try {
         const sQuery = query(
@@ -602,10 +675,17 @@ function FrostQuizApp() {
         );
         const sSnap = await getDocs(sQuery);
         sSnap.docs.forEach((sd) => {
+          seenIds.add(sd.id);
           allSubs.push({ ...restoreFromFirestore(sd.data() as SubmissionDocument), id: sd.id });
         });
       } catch (subErr) {
         console.warn('Sub load warning:', subErr);
+      }
+    }
+    // Include any queued offline submissions for this owner not yet pushed
+    for (const rec of getPendingSubmissions()) {
+      if (rec.submission.quizOwnerId === uid && !seenIds.has(rec.submission.id)) {
+        allSubs.push(restoreFromFirestore(rec.submission));
       }
     }
     allSubs.sort((a, b) => toMs(b.createdAt) - toMs(a.createdAt));
@@ -627,8 +707,10 @@ function FrostQuizApp() {
       );
       const cachedChats = readLocalJson<FrostChatThread[]>(chatsCacheKey, []);
       setQuizzes(cachedQuizzes);
+      saveCachedQuizzesBulk(cachedQuizzes.filter((q) => q.config?.allowOfflineAccess !== false));
       setFrostThreads(cachedChats);
       if (cachedChats.length > 0) setActiveFrostThreadId((prev) => prev || cachedChats[0].id);
+      await refreshSubmissions(cachedQuizzes, uid);
       return;
     }
 
@@ -647,6 +729,7 @@ function FrostQuizApp() {
       const mergedQuizzes = mergeQuizzesWithPending(remoteQuizzes, pendingOps);
       setQuizzes(mergedQuizzes);
       writeLocalJson(quizCacheKey, mergedQuizzes);
+      saveCachedQuizzesBulk(mergedQuizzes.filter((q) => q.config?.allowOfflineAccess !== false));
 
       // Ensure published quizzes have /quizLinks entries synced once per browser cache
       const linkCacheKey = `fq_synced_links_${uid}`;
@@ -799,13 +882,14 @@ function FrostQuizApp() {
     [syncQuizLinksToFirestore]
   );
 
-  // Flush queued offline quiz creations, edits, and deletions whenever internet returns
+  // Flush queued offline quiz creations, edits, deletions, and pending submissions whenever internet returns
   const syncPendingOfflineQuizzes = useCallback(async () => {
     if (!user || !isOnline || syncingOffline) return;
     const pendingOpsKey = `fq_pending_quiz_ops_${user.uid}`;
     const quizCacheKey = `fq_quizzes_cache_${user.uid}`;
     const queue = readLocalJson<PendingQuizOp[]>(pendingOpsKey, []);
-    if (queue.length === 0) {
+    const pendingSubsBefore = getPendingSubmissions().length;
+    if (queue.length === 0 && pendingSubsBefore === 0) {
       setPendingOpsCount(0);
       return;
     }
@@ -842,13 +926,22 @@ function FrostQuizApp() {
       }
     }
 
+    const { syncedCount: syncedSubs } = await flushPendingSubmissions((syncedSub) => {
+      if (syncedSub.quizOwnerId === user.uid) {
+        setSubmissions((prev) =>
+          prev.some((s) => s.id === syncedSub.id) ? prev : [syncedSub, ...prev]
+        );
+      }
+    });
+
     writeLocalJson(pendingOpsKey, remaining);
     writeLocalJson(quizCacheKey, quizzesRef.current);
     setPendingOpsCount(remaining.length);
     setSyncingOffline(false);
 
-    if (syncedCount > 0) {
-      showToast(`Synced ${syncedCount} offline quiz change${syncedCount === 1 ? '' : 's'} to cloud.`);
+    const totalSynced = syncedCount + syncedSubs;
+    if (totalSynced > 0) {
+      showToast(`Synced ${totalSynced} offline item${totalSynced === 1 ? '' : 's'} to cloud.`);
     } else if (firstSyncError) {
       showToast(`Offline sync issue: ${firstSyncError}`);
     }
@@ -974,6 +1067,11 @@ function FrostQuizApp() {
         : [cleanQuiz, ...quizzesRef.current];
       setQuizzes(nextList);
       writeLocalJson(quizCacheKey, nextList);
+      if (cleanQuiz.config?.allowOfflineAccess !== false) {
+        saveCachedPublicQuiz(cleanQuiz);
+      } else {
+        removeCachedPublicQuiz(cleanQuiz.id);
+      }
       if (syncEditingState && editingQuizRef.current?.id === cleanQuiz.id) {
         setEditingQuiz(cleanQuiz);
       }
@@ -1136,6 +1234,7 @@ function FrostQuizApp() {
       const nextList = quizzesRef.current.filter((q) => q.id !== quizId);
       setQuizzes(nextList);
       writeLocalJson(quizCacheKey, nextList);
+      removeCachedPublicQuiz(quizId);
       setSubmissions((prev) => prev.filter((s) => s.quizId !== quizId));
       if (editingQuiz?.id === quizId) setEditingQuiz(null);
       if (analyticsQuizId === quizId) setAnalyticsQuizId('all');
@@ -1167,6 +1266,7 @@ function FrostQuizApp() {
       if (user) {
         writeLocalJson(`fq_quizzes_cache_${user.uid}`, nextList);
       }
+      removeCachedPublicQuiz(quizId);
       setSubmissions((prev) => prev.filter((s) => s.quizId !== quizId));
       if (editingQuiz?.id === quizId) setEditingQuiz(null);
       if (analyticsQuizId === quizId) setAnalyticsQuizId('all');
@@ -1202,10 +1302,62 @@ function FrostQuizApp() {
 
   const handleDeleteSubmission = async (quizId: string, submissionId: string) => {
     const path = `quizzes/${quizId}/submissions/${submissionId}`;
+    const targetSub = submissions.find((s) => s.id === submissionId && s.quizId === quizId);
+    removePendingSubmission(submissionId);
     try {
       await deleteDoc(doc(db, `quizzes/${quizId}/submissions`, submissionId));
+      deleteDoc(doc(db, `quizzes/${quizId}/attemptReceipts`, submissionId)).catch(() => {});
+
+      const emailLower = (targetSub?.candidateEmail || '').trim().toLowerCase();
+      if (emailLower && user) {
+        try {
+          const emailHash = await sha256Hex(`${quizId}:${emailLower}`);
+          const grantRef = doc(db, `quizzes/${quizId}/retakeGrants`, emailHash);
+          const grantSnap = await getDoc(grantRef).catch(() => null);
+          const grantedAtMs = Date.now();
+          if (grantSnap?.exists()) {
+            await updateDoc(grantRef, {
+              grantedAtMs,
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            await setDoc(grantRef, {
+              id: emailHash,
+              quizId,
+              quizOwnerId: user.uid,
+              grantedAtMs,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        } catch (grantErr) {
+          console.warn('Retake grant sync notice:', grantErr);
+        }
+
+        try {
+          const attemptKey = `fq_attempts_${quizId}_${emailLower}`;
+          const attemptIdsKey = `fq_attempt_ids_${quizId}_${emailLower}`;
+          const attemptLegacyAtKey = `fq_attempt_legacy_at_${quizId}_${emailLower}`;
+          const rawIds = localStorage.getItem(attemptIdsKey);
+          if (rawIds) {
+            const parsed = JSON.parse(rawIds);
+            if (Array.isArray(parsed)) {
+              const filtered = parsed.filter((x: any) => x?.id !== submissionId);
+              localStorage.setItem(attemptIdsKey, JSON.stringify(filtered));
+              localStorage.setItem(attemptKey, String(filtered.length));
+            }
+          } else {
+            const prevCount = Number(localStorage.getItem(attemptKey) || '0');
+            if (prevCount > 0) {
+              localStorage.setItem(attemptKey, String(Math.max(0, prevCount - 1)));
+            }
+            localStorage.removeItem(attemptLegacyAtKey);
+          }
+        } catch {}
+      }
+
       setSubmissions((prev) => prev.filter((s) => s.id !== submissionId));
-      showToast('Submission deleted.');
+      showToast('Response deleted — user now has access to retake the quiz.');
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, path);
     }
@@ -1568,7 +1720,13 @@ function FrostQuizApp() {
   }
 
   if (!user) {
-    return <AuthView darkMode={darkMode} onToggleDarkMode={() => setDarkMode((d) => !d)} />;
+    return (
+      <AuthView
+        darkMode={darkMode}
+        onToggleDarkMode={() => setDarkMode((d) => !d)}
+        onOpenOfflineQuiz={(quiz) => setPreviewExamQuiz(quiz)}
+      />
+    );
   }
 
   // =========================================================================
@@ -1695,9 +1853,9 @@ function FrostQuizApp() {
                     </>
                   )}
                 </span>
-                {pendingOpsCount > 0 && (
+                {pendingOpsCount + pendingSubsCount > 0 && (
                   <span className="font-mono text-[11px] text-amber-600 dark:text-amber-400">
-                    {pendingOpsCount} pending
+                    {pendingOpsCount + pendingSubsCount} pending
                   </span>
                 )}
               </div>
@@ -1792,7 +1950,7 @@ function FrostQuizApp() {
                 </>
               )}
             </span>
-            {pendingOpsCount > 0 && isOnline && (
+            {pendingOpsCount + pendingSubsCount > 0 && isOnline && (
               <button
                 type="button"
                 onClick={syncPendingOfflineQuizzes}
@@ -1800,7 +1958,7 @@ function FrostQuizApp() {
                 className="inline-flex items-center gap-1 text-[11px] font-medium text-sky-600 dark:text-sky-400 hover:underline"
               >
                 <RefreshCw className={`w-3 h-3 ${syncingOffline ? 'animate-spin' : ''}`} />
-                Sync ({pendingOpsCount})
+                Sync ({pendingOpsCount + pendingSubsCount})
               </button>
             )}
           </div>
@@ -1876,7 +2034,7 @@ function FrostQuizApp() {
                 <span className="hidden xs:inline sm:inline">Offline Mode</span>
               </span>
             )}
-            {pendingOpsCount > 0 && isOnline && (
+            {pendingOpsCount + pendingSubsCount > 0 && isOnline && (
               <button
                 type="button"
                 onClick={syncPendingOfflineQuizzes}
@@ -1884,7 +2042,7 @@ function FrostQuizApp() {
                 className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium text-sky-700 dark:text-sky-300 bg-sky-500/12 border border-sky-500/25 rounded-lg whitespace-nowrap"
               >
                 <RefreshCw className={`w-3 h-3 ${syncingOffline ? 'animate-spin' : ''}`} />
-                Sync ({pendingOpsCount})
+                Sync ({pendingOpsCount + pendingSubsCount})
               </button>
             )}
             <button
