@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { auth, db } from '../firebase';
-import { FrostChatThread, FrostModelId, UserProfileRecord } from '../types';
+import { FrostChatThread, FrostModelId, UserPlan, UserProfileRecord } from '../types';
+import { normalizeUserPlan } from '../data/frostPlans';
 import {
   ShieldCheck,
   Search,
@@ -23,6 +24,7 @@ interface AdminConsoleViewProps {
   allChats: FrostChatThread[];
   allUsers: UserProfileRecord[];
   onDeleteAnyChat?: (userId: string, chatId: string) => Promise<void>;
+  onUpdateUserPlan?: (userId: string, plan: UserPlan, unlimitedAi?: boolean) => Promise<void>;
 }
 
 function toMs(val: any): number {
@@ -49,6 +51,7 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
   allChats,
   allUsers,
   onDeleteAnyChat,
+  onUpdateUserPlan,
 }) => {
   const [subTab, setSubTab] = useState<'chats' | 'users' | 'ai_sync'>('chats');
   const [searchQuery, setSearchQuery] = useState('');
@@ -143,7 +146,7 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
     setTestingModels(true);
     setDiagMessage(null);
     const token = await auth.currentUser?.getIdToken().catch(() => '');
-    const models: FrostModelId[] = ['glace-1.0', 'sub-zero-0.5', 'frost-1.5'];
+    const models: FrostModelId[] = ['cool-2.0', 'frost-1.5', 'glace-1.0', 'sub-zero-0.5'];
     await Promise.all(
       models.map(async (modelId) => {
         const started = performance.now();
@@ -339,7 +342,7 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
             <div className="text-xs text-slate-500 dark:text-slate-400">Admin AI Quota</div>
             <div className="text-base font-semibold text-emerald-600 dark:text-emerald-400 mt-1 flex items-center gap-1.5">
               <Sparkles className="w-4 h-4" />
-              All 3 Models Unlimited
+              All 4 Models Unlimited
             </div>
           </div>
         </div>
@@ -361,7 +364,7 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
                 />
               </div>
               <div className="flex items-center gap-1.5 overflow-x-auto">
-                {(['all', 'glace-1.0', 'sub-zero-0.5', 'frost-1.5'] as const).map((m) => (
+                {(['all', 'cool-2.0', 'frost-1.5', 'glace-1.0', 'sub-zero-0.5'] as const).map((m) => (
                   <button
                     key={m}
                     type="button"
@@ -545,6 +548,7 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
                   <th className="py-3 px-5 font-medium">User</th>
                   <th className="py-3 px-4 font-medium">Email</th>
                   <th className="py-3 px-4 font-medium">Role</th>
+                  <th className="py-3 px-4 font-medium">Plan Tier</th>
                   <th className="py-3 px-4 font-medium">AI Access</th>
                   <th className="py-3 px-4 font-medium">Chats</th>
                 </tr>
@@ -554,6 +558,7 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
                   const userChatCount = allChats.filter((c) => c.userId === u.uid).length;
                   const isUserAdmin =
                     u.role === 'admin' || u.email?.toLowerCase() === 'mikelads14@gmail.com';
+                  const currentPlan = normalizeUserPlan(u.plan);
                   return (
                     <tr key={u.uid} className="hover:bg-white/40 dark:hover:bg-slate-800/35">
                       <td className="py-3.5 px-5 font-medium text-slate-900 dark:text-white">
@@ -573,13 +578,41 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
                           {isUserAdmin ? 'admin' : 'user'}
                         </span>
                       </td>
+                      <td className="py-3.5 px-4">
+                        {isUserAdmin ? (
+                          <span className="text-xs font-mono font-semibold text-emerald-600 dark:text-emerald-400">
+                            Admin
+                          </span>
+                        ) : onUpdateUserPlan ? (
+                          <select
+                            aria-label={`Plan for ${u.email}`}
+                            value={currentPlan}
+                            onChange={(e) => onUpdateUserPlan(u.uid, e.target.value as UserPlan)}
+                            className="px-2.5 py-1 text-xs font-medium bg-white/80 dark:bg-slate-900/80 border border-slate-200/80 dark:border-slate-700/70 rounded-lg"
+                          >
+                            <option value="free">Free</option>
+                            <option value="plus">Plus</option>
+                            <option value="pro">Pro (5×)</option>
+                          </select>
+                        ) : (
+                          <span className="text-xs font-mono uppercase">{currentPlan}</span>
+                        )}
+                      </td>
                       <td className="py-3.5 px-4 text-xs">
                         {isUserAdmin || u.unlimitedAi ? (
                           <span className="text-emerald-600 dark:text-emerald-400 font-medium">
                             Unlimited All Models
                           </span>
+                        ) : currentPlan === 'pro' ? (
+                          <span className="text-violet-600 dark:text-violet-400 font-medium">
+                            Pro 5× Limits (60 Qs)
+                          </span>
+                        ) : currentPlan === 'plus' ? (
+                          <span className="text-sky-600 dark:text-sky-400 font-medium">
+                            Plus (Glace 3× · Cool/Frost 2×)
+                          </span>
                         ) : (
-                          <span className="text-slate-500">Standard Quota</span>
+                          <span className="text-slate-500">Free Daily Limits</span>
                         )}
                       </td>
                       <td className="py-3.5 px-4 font-mono tabular-nums text-xs text-slate-600 dark:text-slate-300">
@@ -601,7 +634,7 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
                 Netlify &amp; Cloud AI Model Diagnostics
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                Sync server AI configuration to Firestore cloud storage and test Glace 1.0, Sub Zero 0.5, and Frost 1.5 live.
+                Sync server AI configuration to Firestore cloud storage and test Cool 2.0, Frost 1.5, Glace 1.0, and Sub Zero 0.5 live.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -621,7 +654,7 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
                 className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-sky-600 hover:bg-sky-700 rounded-xl disabled:opacity-50 shadow-sm shadow-sky-600/20"
               >
                 <Sparkles className="w-3.5 h-3.5" />
-                {testingModels ? 'Testing 3 Models...' : 'Verify All 3 Models'}
+                {testingModels ? 'Testing 4 Models...' : 'Verify All 4 Models'}
               </button>
             </div>
           </div>
@@ -671,8 +704,8 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
             </div>
           )}
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            {(['glace-1.0', 'sub-zero-0.5', 'frost-1.5'] as FrostModelId[]).map((m) => {
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
+            {(['cool-2.0', 'frost-1.5', 'glace-1.0', 'sub-zero-0.5'] as FrostModelId[]).map((m) => {
               const r = modelTestResults[m];
               return (
                 <div key={m} className="fq-frost-soft rounded-xl p-4 space-y-2">

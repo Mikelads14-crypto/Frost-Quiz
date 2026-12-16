@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { auth } from '../firebase';
 import {
   FrostChatThread,
@@ -6,7 +6,14 @@ import {
   FrostModelId,
   QuestionTypeId,
   QuizQuestion,
+  UserPlan,
 } from '../types';
+import {
+  FROST_MODEL_DEFINITIONS,
+  PLAN_LABELS,
+  PLAN_MODEL_QUOTAS,
+  getModelQuotaForPlan,
+} from '../data/frostPlans';
 import { QUESTION_TYPES, createDefaultQuestion } from '../data/questionTypes';
 import { compressImageFile, generateSafeId, stripHtmlToText } from '../utils/sanitize';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
@@ -25,11 +32,15 @@ import {
   Wand2,
   Infinity as InfinityIcon,
   WifiOff,
+  Crown,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 
 interface FrostAIViewProps {
   userId: string;
   isAdmin?: boolean;
+  userPlan?: UserPlan;
   threads: FrostChatThread[];
   activeThreadId: string | null;
   onSelectThread: (id: string) => void;
@@ -45,52 +56,34 @@ interface FrostAIViewProps {
   hasActiveQuiz: boolean;
 }
 
-const FROST_MODEL_CARDS: {
-  id: FrostModelId;
-  name: string;
-  summary: string;
-  capabilities: string;
-  canCreateImages: boolean;
-}[] = [
-  {
-    id: 'glace-1.0',
-    name: 'Glace 1.0',
-    summary: 'Daily tasks, study help & image creation',
-    capabilities: 'Daily tasks · Image creation (50/day) · Quiz generation',
-    canCreateImages: true,
-  },
-  {
-    id: 'sub-zero-0.5',
-    name: 'Sub Zero 0.5',
-    summary: 'Ultra-fast daily tasks, extraction & image creation',
-    capabilities: 'Ultra-fast chat · Image creation (50/day) · Quiz extraction',
-    canCreateImages: true,
-  },
-  {
-    id: 'frost-1.5',
-    name: 'Frost 1.5',
-    summary: 'Flagship reasoning, quiz design & image creation',
-    capabilities: 'Deep reasoning · Image creation (50/day) · Rubric AI',
-    canCreateImages: true,
-  },
-  {
-    id: 'cool-2.0',
-    name: 'Cool 2.0',
-    summary: 'Creative design, reasoning & image creation',
-    capabilities: 'Advanced reasoning · Image creation (50/day) · Creative chat',
-    canCreateImages: true,
-  },
-];
+const ORDERED_MODEL_IDS: FrostModelId[] = ['cool-2.0', 'frost-1.5', 'glace-1.0', 'sub-zero-0.5'];
 
-const DEFAULT_FROST_USAGE: Record<
-  string,
-  { usedToday: number; dailyLimit: number; canGenerateImages: boolean; unlimited?: boolean }
-> = {
-  'glace-1.0': { usedToday: 0, dailyLimit: 50, canGenerateImages: true, unlimited: false },
-  'sub-zero-0.5': { usedToday: 0, dailyLimit: 50, canGenerateImages: true, unlimited: false },
-  'frost-1.5': { usedToday: 0, dailyLimit: 50, canGenerateImages: true, unlimited: false },
-  'cool-2.0': { usedToday: 0, dailyLimit: 50, canGenerateImages: true, unlimited: false },
-};
+interface ModelUsageEntry {
+  usedToday: number;
+  dailyLimit: number;
+  usedRequestsToday: number;
+  dailyRequestLimit: number;
+  maxQuizQuestions: number;
+  canGenerateImages: boolean;
+  unlimited?: boolean;
+}
+
+function buildInitialUsage(plan: UserPlan, isUnlimited: boolean): Record<FrostModelId, ModelUsageEntry> {
+  const out = {} as Record<FrostModelId, ModelUsageEntry>;
+  for (const id of ORDERED_MODEL_IDS) {
+    const q = getModelQuotaForPlan(plan, id, isUnlimited);
+    out[id] = {
+      usedToday: 0,
+      dailyLimit: q.dailyImageLimit,
+      usedRequestsToday: 0,
+      dailyRequestLimit: q.dailyRequestLimit,
+      maxQuizQuestions: q.maxQuizQuestions,
+      canGenerateImages: true,
+      unlimited: isUnlimited,
+    };
+  }
+  return out;
+}
 
 async function getAuthHeaders(): Promise<Record<string, string>> {
   try {
@@ -104,6 +97,7 @@ async function getAuthHeaders(): Promise<Record<string, string>> {
 export const FrostAIView: React.FC<FrostAIViewProps> = ({
   userId,
   isAdmin = false,
+  userPlan = 'free',
   threads,
   activeThreadId,
   onSelectThread,
@@ -115,10 +109,11 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
 }) => {
   const isOnline = useOnlineStatus();
   const [mode, setMode] = useState<'chat' | 'quiz_generator'>('chat');
-  const [selectedModel, setSelectedModel] = useState<FrostModelId>('glace-1.0');
-  const [usage, setUsage] = useState<
-    Record<string, { usedToday: number; dailyLimit: number; canGenerateImages: boolean; unlimited?: boolean }>
-  >(DEFAULT_FROST_USAGE);
+  const [selectedModel, setSelectedModel] = useState<FrostModelId>('cool-2.0');
+  const [showPlanMatrix, setShowPlanMatrix] = useState(false);
+  const [usage, setUsage] = useState<Record<FrostModelId, ModelUsageEntry>>(() =>
+    buildInitialUsage(userPlan, isAdmin)
+  );
 
   // Chat state
   const [promptInput, setPromptInput] = useState('');
@@ -153,49 +148,60 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
 
   useEffect(() => {
     const today = new Date().toISOString().slice(0, 10);
-    const localKey = `fq_frost_usage_${userId}_${today}`;
+    const localKey = `fq_frost_usage_v2_${userId}_${today}`;
+    const baseline = buildInitialUsage(userPlan, isAdmin);
+
     try {
       const cached = localStorage.getItem(localKey);
       if (cached) {
         const parsed = JSON.parse(cached);
         if (parsed && typeof parsed === 'object') {
-          setUsage((prev) => ({
-            'glace-1.0': {
-              ...(prev['glace-1.0'] || DEFAULT_FROST_USAGE['glace-1.0']),
-              usedToday: Math.max(prev['glace-1.0']?.usedToday || 0, Number(parsed['glace-1.0'] || 0)),
-            },
-            'sub-zero-0.5': prev['sub-zero-0.5'] || DEFAULT_FROST_USAGE['sub-zero-0.5'],
-            'frost-1.5': {
-              ...(prev['frost-1.5'] || DEFAULT_FROST_USAGE['frost-1.5']),
-              usedToday: Math.max(prev['frost-1.5']?.usedToday || 0, Number(parsed['frost-1.5'] || 0)),
-            },
-          }));
+          for (const id of ORDERED_MODEL_IDS) {
+            const rec = parsed[id];
+            if (rec && typeof rec === 'object') {
+              baseline[id] = {
+                ...baseline[id],
+                usedToday: Math.max(0, Number(rec.usedToday || 0)),
+                usedRequestsToday: Math.max(0, Number(rec.usedRequestsToday || 0)),
+              };
+            }
+          }
         }
       }
     } catch {}
+    setUsage(baseline);
 
     let cancelled = false;
     (async () => {
       if (typeof navigator !== 'undefined' && !navigator.onLine) return;
       try {
         const authHeaders = await getAuthHeaders();
-        const r = await fetch(`/api/frost/usage?userId=${encodeURIComponent(userId)}`, {
+        const r = await fetch(`/api/frost/usage?userId=${encodeURIComponent(userId)}&refresh=1`, {
           headers: authHeaders,
         });
         const text = await r.text();
         const d = text ? JSON.parse(text) : {};
         if (!cancelled && d?.models) {
-          setUsage((prev) => ({
-            'glace-1.0': {
-              ...(d.models['glace-1.0'] || prev['glace-1.0'] || DEFAULT_FROST_USAGE['glace-1.0']),
-              usedToday: Math.max(prev['glace-1.0']?.usedToday || 0, Number(d.models['glace-1.0']?.usedToday || 0)),
-            },
-            'sub-zero-0.5': d.models['sub-zero-0.5'] || prev['sub-zero-0.5'] || DEFAULT_FROST_USAGE['sub-zero-0.5'],
-            'frost-1.5': {
-              ...(d.models['frost-1.5'] || prev['frost-1.5'] || DEFAULT_FROST_USAGE['frost-1.5']),
-              usedToday: Math.max(prev['frost-1.5']?.usedToday || 0, Number(d.models['frost-1.5']?.usedToday || 0)),
-            },
-          }));
+          setUsage((prev) => {
+            const next = { ...prev };
+            for (const id of ORDERED_MODEL_IDS) {
+              const serverEntry = d.models[id];
+              const q = getModelQuotaForPlan(userPlan, id, isAdmin || Boolean(d.isUnlimited));
+              next[id] = {
+                usedToday: Math.max(prev[id]?.usedToday || 0, Number(serverEntry?.usedToday || 0)),
+                dailyLimit: serverEntry?.dailyLimit ?? q.dailyImageLimit,
+                usedRequestsToday: Math.max(
+                  prev[id]?.usedRequestsToday || 0,
+                  Number(serverEntry?.usedRequestsToday ?? serverEntry?.requestsUsedToday ?? 0)
+                ),
+                dailyRequestLimit: serverEntry?.dailyRequestLimit ?? q.dailyRequestLimit,
+                maxQuizQuestions: serverEntry?.maxQuizQuestions ?? q.maxQuizQuestions,
+                canGenerateImages: true,
+                unlimited: isAdmin || Boolean(d.isUnlimited) || Boolean(serverEntry?.unlimited),
+              };
+            }
+            return next;
+          });
         }
       } catch {}
     })();
@@ -203,15 +209,23 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [userId, isAdmin]);
+  }, [userId, isAdmin, userPlan]);
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [activeThread?.messages.length]);
 
-  const currentModelSpec = FROST_MODEL_CARDS.find((m) => m.id === selectedModel) || FROST_MODEL_CARDS[0];
-  const currentUsage =
-    usage[selectedModel] || DEFAULT_FROST_USAGE[selectedModel] || DEFAULT_FROST_USAGE['glace-1.0'];
+  const currentModelSpec = FROST_MODEL_DEFINITIONS[selectedModel] || FROST_MODEL_DEFINITIONS['cool-2.0'];
+  const currentUsage = usage[selectedModel] || buildInitialUsage(userPlan, isAdmin)[selectedModel];
+  const maxQuestionsAllowed = useMemo(() => {
+    return currentUsage?.maxQuizQuestions || getModelQuotaForPlan(userPlan, selectedModel, isAdmin).maxQuizQuestions;
+  }, [currentUsage?.maxQuizQuestions, userPlan, selectedModel, isAdmin]);
+
+  useEffect(() => {
+    if (genCount > maxQuestionsAllowed) {
+      setGenCount(maxQuestionsAllowed);
+    }
+  }, [genCount, maxQuestionsAllowed]);
 
   const handleAttachImages = async (
     files: FileList | null,
@@ -299,28 +313,37 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
         throw new Error(data?.error || 'Frost AI request failed.');
       }
 
-      if (data.usage) {
-        const nextUsed = Number(data.usage.usedToday) || 0;
+      if (data.usage || data.requestUsage) {
         setUsage((prev) => {
-          const curModelUsage =
-            prev[selectedModel] || DEFAULT_FROST_USAGE[selectedModel] || DEFAULT_FROST_USAGE['glace-1.0'];
-          const mergedCount = Math.max(
-            (curModelUsage?.usedToday || 0) + (data.generatedImage ? 1 : 0),
-            nextUsed
-          );
+          const curModelUsage = prev[selectedModel];
+          const nextImgUsed = data.usage
+            ? Math.max((curModelUsage?.usedToday || 0) + (data.generatedImage ? 1 : 0), Number(data.usage.usedToday) || 0)
+            : curModelUsage.usedToday;
+          const nextReqUsed = data.requestUsage
+            ? Math.max(curModelUsage?.usedRequestsToday || 0, Number(data.requestUsage.usedToday) || 0)
+            : curModelUsage.usedRequestsToday + (data.limitReached ? 0 : 1);
+          const updatedEntry: ModelUsageEntry = {
+            ...curModelUsage,
+            usedToday: nextImgUsed,
+            dailyLimit: data.usage?.dailyLimit ?? curModelUsage.dailyLimit,
+            usedRequestsToday: nextReqUsed,
+            dailyRequestLimit: data.requestUsage?.dailyLimit ?? curModelUsage.dailyRequestLimit,
+          };
           const today = new Date().toISOString().slice(0, 10);
           try {
-            const localKey = `fq_frost_usage_${userId}_${today}`;
+            const localKey = `fq_frost_usage_v2_${userId}_${today}`;
             const cur = JSON.parse(localStorage.getItem(localKey) || '{}');
-            localStorage.setItem(localKey, JSON.stringify({ ...cur, [selectedModel]: mergedCount }));
+            localStorage.setItem(
+              localKey,
+              JSON.stringify({
+                ...cur,
+                [selectedModel]: { usedToday: nextImgUsed, usedRequestsToday: nextReqUsed },
+              })
+            );
           } catch {}
           return {
             ...prev,
-            [selectedModel]: {
-              ...curModelUsage,
-              usedToday: mergedCount,
-              dailyLimit: data.usage.dailyLimit ?? curModelUsage.dailyLimit,
-            },
+            [selectedModel]: updatedEntry,
           };
         });
       }
@@ -355,6 +378,7 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
       setGenError('Provide a prompt, paste text notes, or upload at least one image.');
       return;
     }
+    const targetCount = Math.min(Math.max(Math.round(Number(genCount) || 5), 1), maxQuestionsAllowed);
     setGenError(null);
     setGeneratingQuiz(true);
     try {
@@ -367,10 +391,11 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
           prompt: genPrompt,
           sourceText: genSourceText,
           images: genImages,
-          questionCount: genCount,
+          questionCount: targetCount,
           questionTypes: genTypes,
           difficulty: genDifficulty,
           defaultPoints: genPoints,
+          userId,
         }),
       });
       const rawGenText = await res.text();
@@ -384,6 +409,36 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
       }
       if (!res.ok) {
         throw new Error(data?.error || 'Failed to generate questions.');
+      }
+
+      if (data.requestUsage) {
+        setUsage((prev) => {
+          const curModelUsage = prev[selectedModel];
+          const nextReqUsed = Math.max(curModelUsage?.usedRequestsToday || 0, Number(data.requestUsage.usedToday) || 0);
+          const today = new Date().toISOString().slice(0, 10);
+          try {
+            const localKey = `fq_frost_usage_v2_${userId}_${today}`;
+            const cur = JSON.parse(localStorage.getItem(localKey) || '{}');
+            localStorage.setItem(
+              localKey,
+              JSON.stringify({
+                ...cur,
+                [selectedModel]: {
+                  usedToday: curModelUsage.usedToday,
+                  usedRequestsToday: nextReqUsed,
+                },
+              })
+            );
+          } catch {}
+          return {
+            ...prev,
+            [selectedModel]: {
+              ...curModelUsage,
+              usedRequestsToday: nextReqUsed,
+              dailyRequestLimit: data.requestUsage.dailyLimit ?? curModelUsage.dailyRequestLimit,
+            },
+          };
+        });
       }
 
       const normalized: QuizQuestion[] = (data.questions || []).map((raw: any) => {
@@ -471,15 +526,36 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-lg font-semibold text-slate-900 dark:text-white">Frost AI Studio</h2>
-                {isAdmin && (
+                {isAdmin ? (
                   <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-mono font-semibold rounded-md bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25">
                     <InfinityIcon className="w-3 h-3" />
                     Admin Unlimited
                   </span>
+                ) : (
+                  <span
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-mono font-semibold rounded-md border ${
+                      userPlan === 'pro'
+                        ? 'bg-violet-500/15 text-violet-700 dark:text-violet-300 border-violet-500/30'
+                        : userPlan === 'plus'
+                        ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/30'
+                        : 'bg-slate-500/10 text-slate-700 dark:text-slate-300 border-slate-400/25'
+                    }`}
+                  >
+                    <Crown className="w-3 h-3" />
+                    {PLAN_LABELS[userPlan].name} Plan
+                  </span>
                 )}
+                <button
+                  type="button"
+                  onClick={() => setShowPlanMatrix((v) => !v)}
+                  className="inline-flex items-center gap-1 text-[11px] font-medium text-sky-600 dark:text-sky-400 hover:underline"
+                >
+                  {showPlanMatrix ? 'Hide Plan Limits' : 'View Plan Limits'}
+                  {showPlanMatrix ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                </button>
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Daily life assistant with chat history, image creation, images-to-questions, and text-to-questions
+                Cool 2.0 leads daily solutions &amp; up to 60 quiz questions · {PLAN_LABELS[userPlan].summary}
               </p>
             </div>
           </div>
@@ -495,7 +571,7 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
               }`}
             >
               <MessageSquare className="w-3.5 h-3.5" />
-              Frost Chat &amp; Daily Tasks
+              Frost Chat &amp; Daily Solutions
             </button>
             <button
               type="button"
@@ -507,54 +583,102 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
               }`}
             >
               <FileQuestion className="w-3.5 h-3.5" />
-              AI Quiz Creator (Text &amp; Images)
+              AI Quiz Creator (Up to 60 Qs)
             </button>
           </div>
         </div>
 
-        {/* 3 Frost AI Models */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-          {FROST_MODEL_CARDS.map((m) => {
-            const active = selectedModel === m.id;
-            const modelUse = usage[m.id];
-            const modelUnlimited = isAdmin || Boolean(modelUse?.unlimited) || modelUse?.dailyLimit === -1;
-            const canCreateForCard = m.canCreateImages || modelUnlimited;
+        {/* Plan Comparison Matrix */}
+        {showPlanMatrix && (
+          <div className="rounded-xl border border-slate-200/80 dark:border-slate-800/80 bg-white/55 dark:bg-slate-950/45 p-3.5 overflow-x-auto">
+            <table className="w-full text-left text-xs border-collapse">
+              <thead>
+                <tr className="border-b border-slate-200/70 dark:border-slate-800/70 text-slate-500 dark:text-slate-400">
+                  <th className="py-2 pr-3 font-medium">Model</th>
+                  <th className="py-2 px-3 font-medium">Free</th>
+                  <th className="py-2 px-3 font-medium">Plus</th>
+                  <th className="py-2 px-3 font-medium">Pro (5× Free)</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200/50 dark:divide-slate-800/60 font-mono text-[11px]">
+                {ORDERED_MODEL_IDS.map((id) => {
+                  const def = FROST_MODEL_DEFINITIONS[id];
+                  const f = PLAN_MODEL_QUOTAS.free[id];
+                  const pl = PLAN_MODEL_QUOTAS.plus[id];
+                  const pr = PLAN_MODEL_QUOTAS.pro[id];
+                  return (
+                    <tr key={id}>
+                      <td className="py-2 pr-3 font-sans font-semibold text-slate-900 dark:text-white">
+                        {def.name}
+                      </td>
+                      <td className="py-2 px-3 text-slate-600 dark:text-slate-300">
+                        {f.dailyRequestLimit} req/d · {f.dailyImageLimit} img/d · {f.maxQuizQuestions} Qs
+                      </td>
+                      <td className="py-2 px-3 text-sky-700 dark:text-sky-300">
+                        {pl.dailyRequestLimit} req/d · {pl.dailyImageLimit} img/d · {pl.maxQuizQuestions} Qs
+                      </td>
+                      <td className="py-2 px-3 text-violet-700 dark:text-violet-300 font-semibold">
+                        {pr.dailyRequestLimit} req/d · {pr.dailyImageLimit} img/d · {pr.maxQuizQuestions} Qs
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {/* 4 Frost AI Models */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+          {ORDERED_MODEL_IDS.map((id) => {
+            const m = FROST_MODEL_DEFINITIONS[id];
+            const active = selectedModel === id;
+            const modelUse = usage[id];
+            const modelUnlimited = isAdmin || Boolean(modelUse?.unlimited) || modelUse?.dailyRequestLimit === -1;
             return (
               <button
-                key={m.id}
+                key={id}
                 type="button"
-                onClick={() => {
-                  setSelectedModel(m.id);
-                  if (!canCreateForCard) setCreateImageToggle(false);
-                }}
-                className={`text-left p-3.5 rounded-xl border transition-colors space-y-1 ${
+                onClick={() => setSelectedModel(id)}
+                className={`text-left p-3.5 rounded-xl border transition-colors space-y-1.5 ${
                   active
                     ? 'border-sky-500/80 bg-sky-50/75 dark:bg-sky-950/45 ring-1 ring-sky-500/25'
                     : 'border-slate-200/80 dark:border-slate-800/70 bg-white/45 dark:bg-slate-950/35 hover:bg-white/75 dark:hover:bg-slate-900/60'
                 }`}
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-sm font-semibold text-slate-900 dark:text-white">{m.name}</span>
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                      {m.name}
+                    </span>
+                    {m.badge && (
+                      <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded bg-sky-600 text-white shrink-0">
+                        {m.badge}
+                      </span>
+                    )}
+                  </div>
                   {modelUnlimited ? (
-                    <span className="inline-flex items-center gap-1 text-[11px] font-mono font-semibold text-emerald-600 dark:text-emerald-400">
+                    <span className="inline-flex items-center gap-1 text-[11px] font-mono font-semibold text-emerald-600 dark:text-emerald-400 shrink-0">
                       <InfinityIcon className="w-3 h-3" />
                       Unlimited
                     </span>
                   ) : (
-                    m.canCreateImages &&
                     modelUse && (
-                      <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                        {modelUse.usedToday}/{modelUse.dailyLimit} imgs
+                      <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 shrink-0">
+                        {modelUse.usedRequestsToday}/{modelUse.dailyRequestLimit} req
                       </span>
                     )
                   )}
                 </div>
-                <p className="text-xs text-slate-600 dark:text-slate-300">{m.summary}</p>
-                <p className="text-[11px] text-slate-400">
-                  {modelUnlimited
-                    ? 'Unlimited chat · Unlimited image creation · Max quiz gen'
-                    : m.capabilities}
-                </p>
+                <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-2">{m.summary}</p>
+                <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400 font-mono">
+                  <span>Up to {modelUse?.maxQuizQuestions ?? 60} Qs</span>
+                  <span>
+                    {modelUnlimited
+                      ? '∞ imgs/day'
+                      : `${modelUse?.usedToday ?? 0}/${modelUse?.dailyLimit ?? 10} imgs`}
+                  </span>
+                </div>
               </button>
             );
           })}
@@ -648,15 +772,15 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
                       Ask Frost AI ({currentModelSpec.name})
                     </h3>
                     <p className="text-sm text-slate-500 dark:text-slate-400">
-                      Get help with daily planning, homework, writing, image analysis, or create custom visual diagrams and illustrations.
+                      {currentModelSpec.tagline} — get step-by-step daily solutions, study breakdowns, code fixes, image analysis, and custom diagrams.
                     </p>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 w-full pt-2">
                     {[
-                      'Plan a 7-day study schedule for finals',
-                      'Draft a professional parent-teacher email',
+                      'Build a focused 7-day study & daily routine schedule',
+                      'Solve a tricky math or science problem step-by-step',
+                      'Draft a clear, professional parent-teacher or team email',
                       'Create an illustration of the water cycle',
-                      'Explain photosynthesis in simple steps',
                     ].map((sample) => (
                       <button
                         key={sample}
@@ -789,7 +913,7 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
                   />
                 </label>
 
-                {(currentModelSpec.canCreateImages || isAdmin || currentUsage?.unlimited) && (
+                {(currentModelSpec.canGenerateImages || isAdmin || currentUsage?.unlimited) && (
                   <button
                     type="button"
                     onClick={() => setCreateImageToggle(!createImageToggle)}
@@ -921,47 +1045,89 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
               )}
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div className="space-y-1">
-                <label className="text-xs font-medium text-slate-600 dark:text-slate-400">
-                  Questions
-                </label>
-                <input
-                  type="number"
-                  min={1}
-                  max={isAdmin ? 50 : 25}
-                  value={genCount}
-                  onChange={(e) => setGenCount(Number(e.target.value) || 5)}
-                  className="w-full px-3 py-2 text-sm font-mono bg-white/75 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-700/70 rounded-xl"
-                />
+            <div className="space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-medium text-slate-600 dark:text-slate-400">
+                      Questions (max {maxQuestionsAllowed})
+                    </label>
+                    {selectedModel !== 'cool-2.0' && maxQuestionsAllowed < 60 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedModel('cool-2.0');
+                          setGenCount(60);
+                        }}
+                        className="text-[10px] font-medium text-sky-600 dark:text-sky-400 hover:underline"
+                      >
+                        Use Cool 2.0 (60)
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    type="number"
+                    min={1}
+                    max={maxQuestionsAllowed}
+                    value={genCount}
+                    onChange={(e) =>
+                      setGenCount(Math.min(Math.max(Number(e.target.value) || 1, 1), maxQuestionsAllowed))
+                    }
+                    className="w-full px-3 py-2 text-sm font-mono bg-white/75 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-700/70 rounded-xl"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-xs font-medium text-slate-600 dark:text-slate-400">
+                    Difficulty
+                  </label>
+                  <select
+                    value={genDifficulty}
+                    onChange={(e) => setGenDifficulty(e.target.value as any)}
+                    className="w-full px-3 py-2 text-sm bg-white/75 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-700/70 rounded-xl"
+                  >
+                    <option value="mixed">Mixed</option>
+                    <option value="easy">Easy</option>
+                    <option value="medium">Medium</option>
+                    <option value="hard">Hard</option>
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <label className="text-xs font-medium text-slate-600 dark:text-slate-400">
+                    Points Each
+                  </label>
+                  <input
+                    type="number"
+                    step="0.25"
+                    min={0.25}
+                    value={genPoints}
+                    onChange={(e) => setGenPoints(parseFloat(e.target.value) || 2)}
+                    className="w-full px-3 py-2 text-sm font-mono bg-white/75 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-700/70 rounded-xl"
+                  />
+                </div>
               </div>
-              <div className="space-y-1">
-                <label className="text-xs font-medium text-slate-600 dark:text-slate-400">
-                  Difficulty
-                </label>
-                <select
-                  value={genDifficulty}
-                  onChange={(e) => setGenDifficulty(e.target.value as any)}
-                  className="w-full px-3 py-2 text-sm bg-white/75 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-700/70 rounded-xl"
-                >
-                  <option value="mixed">Mixed</option>
-                  <option value="easy">Easy</option>
-                  <option value="medium">Medium</option>
-                  <option value="hard">Hard</option>
-                </select>
-              </div>
-              <div className="space-y-1">
-                <label className="text-xs font-medium text-slate-600 dark:text-slate-400">
-                  Points Each
-                </label>
-                <input
-                  type="number"
-                  step="0.25"
-                  min={0.25}
-                  value={genPoints}
-                  onChange={(e) => setGenPoints(parseFloat(e.target.value) || 2)}
-                  className="w-full px-3 py-2 text-sm font-mono bg-white/75 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-700/70 rounded-xl"
-                />
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] text-slate-500 dark:text-slate-400 mr-1">Quick count:</span>
+                {[5, 15, 30, 45, 60].map((preset) => {
+                  const allowed = preset <= maxQuestionsAllowed;
+                  return (
+                    <button
+                      key={preset}
+                      type="button"
+                      disabled={!allowed}
+                      onClick={() => setGenCount(preset)}
+                      className={`px-2.5 py-1 text-[11px] font-mono rounded-lg border transition-colors ${
+                        genCount === preset
+                          ? 'bg-sky-600 text-white border-sky-600'
+                          : allowed
+                          ? 'bg-white/70 dark:bg-slate-900/60 text-slate-700 dark:text-slate-300 border-slate-200/80 dark:border-slate-700/70 hover:border-sky-400'
+                          : 'opacity-40 cursor-not-allowed bg-slate-100 dark:bg-slate-900/30 text-slate-400 border-slate-200/50 dark:border-slate-800/50'
+                      }`}
+                    >
+                      {preset} Qs
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
@@ -1002,7 +1168,9 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
               className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-sky-600 hover:bg-sky-700 rounded-xl disabled:opacity-50 shadow-sm shadow-sky-600/20"
             >
               <Sparkles className="w-4 h-4" />
-              {generatingQuiz ? 'Frost AI is generating questions...' : 'Generate Quiz Questions'}
+              {generatingQuiz
+                ? `${currentModelSpec.name} is generating ${genCount} questions...`
+                : `Generate ${genCount} Quiz Questions`}
             </button>
           </form>
 
@@ -1012,10 +1180,12 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
               <div className="py-20 text-center space-y-3">
                 <div className="w-8 h-8 mx-auto rounded-full border-2 border-sky-500 border-t-transparent animate-spin" />
                 <p className="text-sm font-semibold text-slate-900 dark:text-white">
-                  Frost AI is thinking and drafting quiz questions...
+                  {currentModelSpec.name} is thinking and drafting {genCount} quiz questions...
                 </p>
                 <p className="text-xs text-slate-500 max-w-xs mx-auto">
-                  Analyzing prompt, text notes, and attached images to engineer structured questions.
+                  {genCount > 25
+                    ? 'Running parallel concept + applied question batches so all questions complete reliably.'
+                    : 'Analyzing prompt, text notes, and attached images to engineer structured questions.'}
                 </p>
               </div>
             ) : !generatedDraft ? (

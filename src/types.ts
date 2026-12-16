@@ -1,4 +1,5 @@
 export type FrostModelId = 'glace-1.0' | 'sub-zero-0.5' | 'frost-1.5' | 'cool-2.0';
+export type UserPlan = 'free' | 'plus' | 'pro';
 
 export type QuestionCategory =
   | 'choice'
@@ -446,6 +447,7 @@ export interface UserProfileRecord {
   photoURL?: string;
   preferredModel?: FrostModelId;
   role?: 'user' | 'admin';
+  plan?: UserPlan;
   unlimitedAi?: boolean;
   createdAt: any;
   updatedAt: any;

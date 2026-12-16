@@ -1,5 +1,11 @@
 import { GoogleGenAI, Type } from '@google/genai';
 import firebaseConfig from '../../firebase-applet-config.json';
+import {
+  FROST_MODEL_DEFINITIONS,
+  getModelQuotaForPlan,
+  normalizeUserPlan,
+} from '../../src/data/frostPlans';
+import type { FrostModelId, UserPlan } from '../../src/types';
 
 interface NetlifyEvent {
   httpMethod?: string;
@@ -112,7 +118,7 @@ async function generateWithFallback(
   ai: GoogleGenAI,
   primaryModel: string,
   params: any,
-  timeoutMs = 5500
+  timeoutMs = 15000
 ) {
   const executeCall = async (model: string) => {
     const cleanParams: any = { ...params, model };
@@ -163,54 +169,7 @@ function parseJsonSafe(rawText: string): any {
   }
 }
 
-const FROST_MODELS: Record<
-  string,
-  {
-    name: string;
-    geminiModel: string;
-    canGenerateImages: boolean;
-    dailyImageLimit: number;
-    dailyRequestLimit: number;
-    systemPersona: string;
-  }
-> = {
-  'glace-1.0': {
-    name: 'Glace 1.0',
-    geminiModel: 'gemini-4-hydrogen',
-    canGenerateImages: true,
-    dailyImageLimit: 50,
-    dailyRequestLimit: 30,
-    systemPersona:
-      'You are Frost AI running on the Glace 1.0 model. You excel at daily life tasks, tutoring, writing, planning, quiz creation, and creating clean visual diagrams/illustrations. Keep responses crisp, structured, and helpful.',
-  },
-  'sub-zero-0.5': {
-    name: 'Sub Zero 0.5',
-    geminiModel: 'gemini-3.5-flash-lite',
-    canGenerateImages: true,
-    dailyImageLimit: 50,
-    dailyRequestLimit: 100,
-    systemPersona:
-      'You are Frost AI running on the Sub Zero 0.5 lightweight model. You specialize in ultra-fast daily tasks, quick answers, summaries, rapid question extraction, and fast diagram/image creation.',
-  },
-  'frost-1.5': {
-    name: 'Frost 1.5',
-    geminiModel: 'gemini-4-hydrogen',
-    canGenerateImages: true,
-    dailyImageLimit: 50,
-    dailyRequestLimit: 20,
-    systemPersona:
-      'You are Frost AI running on the Frost 1.5 flagship assessment model. You provide deep academic reasoning, high-precision question engineering, rubric grading, daily life guidance, and structured visual illustration generation.',
-  },
-  'cool-2.0': {
-    name: 'Cool 2.0',
-    geminiModel: 'gemini-4-hydrogen',
-    canGenerateImages: true,
-    dailyImageLimit: 50,
-    dailyRequestLimit: 30,
-    systemPersona:
-      'You are Frost AI running on the Cool 2.0 Advanced Reasoning & Synthesis engine. You utilize deep chain-of-thought analysis, rigorous logical verification, multi-perspective synthesis, advanced pedagogical modeling, and creative architectural design. Approach every problem by decomposing it into foundational principles, verifying edge cases, and delivering exceptionally thorough, accurate, and structured insights.',
-  },
-};
+const FROST_MODELS = FROST_MODEL_DEFINITIONS;
 
 const imageUsageCounter = new Map<string, { date: string; count: number }>();
 const requestUsageCounter = new Map<string, { date: string; count: number }>();
@@ -249,17 +208,51 @@ function incrementDailyRequestUsage(userKey: string, modelId: string): number {
 }
 
 const ADMIN_EMAILS = new Set(['mikelads14@gmail.com']);
-const verifiedTokenCache = new Map<string, { email: string; uid: string; isAdmin: boolean; exp: number }>();
+const verifiedTokenCache = new Map<
+  string,
+  { email: string; uid: string; isAdmin: boolean; plan: UserPlan; unlimitedAi: boolean; exp: number }
+>();
 
-async function resolveCallerIdentity(headers?: Record<string, string | undefined>): Promise<{ uid: string; email: string; isAdmin: boolean } | null> {
+async function fetchUserPlanFromFirestore(
+  uid: string,
+  idToken: string
+): Promise<{ plan: UserPlan; unlimitedAi: boolean }> {
+  try {
+    if (!uid || !firebaseConfig?.projectId || !firebaseConfig?.firestoreDatabaseId) {
+      return { plan: 'free', unlimitedAi: false };
+    }
+    const url = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/${firebaseConfig.firestoreDatabaseId}/documents/users/${encodeURIComponent(uid)}`;
+    const resp = await fetch(url, {
+      headers: { Authorization: `Bearer ${idToken}` },
+    });
+    if (!resp.ok) return { plan: 'free', unlimitedAi: false };
+    const docJson = (await resp.json()) as any;
+    const rawPlan = docJson?.fields?.plan?.stringValue;
+    const unlimitedAi = Boolean(docJson?.fields?.unlimitedAi?.booleanValue);
+    return { plan: normalizeUserPlan(rawPlan), unlimitedAi };
+  } catch {
+    return { plan: 'free', unlimitedAi: false };
+  }
+}
+
+async function resolveCallerIdentity(
+  headers?: Record<string, string | undefined>,
+  bypassCache = false
+): Promise<{ uid: string; email: string; isAdmin: boolean; plan: UserPlan; unlimitedAi: boolean } | null> {
   const authHeader = headers?.authorization || headers?.Authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
   const idToken = authHeader.slice(7).trim();
   if (!idToken || idToken.length > 4096) return null;
 
-  const cached = verifiedTokenCache.get(idToken);
+  const cached = !bypassCache ? verifiedTokenCache.get(idToken) : undefined;
   if (cached && cached.exp > Date.now()) {
-    return { uid: cached.uid, email: cached.email, isAdmin: cached.isAdmin };
+    return {
+      uid: cached.uid,
+      email: cached.email,
+      isAdmin: cached.isAdmin,
+      plan: cached.plan,
+      unlimitedAi: cached.unlimitedAi,
+    };
   }
 
   try {
@@ -279,16 +272,23 @@ async function resolveCallerIdentity(headers?: Record<string, string | undefined
     };
     const u = payload?.users?.[0];
     if (!u || !u.email) return null;
+    const uid = u.localId || '';
     const email = u.email.toLowerCase();
     const isAdmin = Boolean(u.emailVerified && ADMIN_EMAILS.has(email));
+    const profileMeta = await fetchUserPlanFromFirestore(uid, idToken);
     if (verifiedTokenCache.size > 500) verifiedTokenCache.clear();
-    verifiedTokenCache.set(idToken, {
-      uid: u.localId || '',
+    const resolved = {
+      uid,
       email,
       isAdmin,
-      exp: Date.now() + 5 * 60_000,
+      plan: profileMeta.plan,
+      unlimitedAi: isAdmin || profileMeta.unlimitedAi,
+    };
+    verifiedTokenCache.set(idToken, {
+      ...resolved,
+      exp: Date.now() + 30_000,
     });
-    return { uid: u.localId || '', email, isAdmin };
+    return resolved;
   } catch {
     return null;
   }
@@ -483,50 +483,35 @@ export async function handler(event: NetlifyEvent): Promise<NetlifyResponse> {
     });
   }
 
-  // 2. Frost AI Daily Image Usage
+  // 2. Frost AI Daily Usage & Plan Quotas
   if (method === 'GET' && route === '/frost/usage') {
-    const identity = await resolveCallerIdentity(event.headers);
-    const isUnlimited = Boolean(identity?.isAdmin);
+    const bypass = event.queryStringParameters?.refresh === '1';
+    const identity = await resolveCallerIdentity(event.headers, bypass);
+    const isAdmin = Boolean(identity?.isAdmin);
+    const isUnlimited = Boolean(identity?.isAdmin || identity?.unlimitedAi);
+    const plan: UserPlan = identity?.plan || 'free';
     const userKey = identity?.uid || String(event.queryStringParameters?.userId || 'guest');
     const hasAiKey = Boolean(await getApiKey(authHeader));
+    const modelIds: FrostModelId[] = ['cool-2.0', 'frost-1.5', 'glace-1.0', 'sub-zero-0.5'];
+    const modelsPayload: Record<string, any> = {};
+    for (const id of modelIds) {
+      const q = getModelQuotaForPlan(plan, id, isUnlimited);
+      modelsPayload[id] = {
+        usedToday: getDailyImageUsage(userKey, id),
+        dailyLimit: q.dailyImageLimit,
+        usedRequestsToday: getDailyRequestUsage(userKey, id),
+        dailyRequestLimit: q.dailyRequestLimit,
+        maxQuizQuestions: q.maxQuizQuestions,
+        canGenerateImages: true,
+        unlimited: isUnlimited,
+      };
+    }
     return json(200, {
-      isAdmin: isUnlimited,
+      isAdmin,
       isUnlimited,
+      plan,
       aiConfigured: hasAiKey,
-      models: {
-        'glace-1.0': {
-          usedToday: getDailyImageUsage(userKey, 'glace-1.0'),
-          dailyLimit: isUnlimited ? -1 : FROST_MODELS['glace-1.0'].dailyImageLimit,
-          requestsUsedToday: getDailyRequestUsage(userKey, 'glace-1.0'),
-          dailyRequestLimit: isUnlimited ? -1 : FROST_MODELS['glace-1.0'].dailyRequestLimit,
-          canGenerateImages: true,
-          unlimited: isUnlimited,
-        },
-        'sub-zero-0.5': {
-          usedToday: getDailyImageUsage(userKey, 'sub-zero-0.5'),
-          dailyLimit: isUnlimited ? -1 : FROST_MODELS['sub-zero-0.5'].dailyImageLimit,
-          requestsUsedToday: getDailyRequestUsage(userKey, 'sub-zero-0.5'),
-          dailyRequestLimit: isUnlimited ? -1 : FROST_MODELS['sub-zero-0.5'].dailyRequestLimit,
-          canGenerateImages: FROST_MODELS['sub-zero-0.5'].canGenerateImages,
-          unlimited: isUnlimited,
-        },
-        'frost-1.5': {
-          usedToday: getDailyImageUsage(userKey, 'frost-1.5'),
-          dailyLimit: isUnlimited ? -1 : FROST_MODELS['frost-1.5'].dailyImageLimit,
-          requestsUsedToday: getDailyRequestUsage(userKey, 'frost-1.5'),
-          dailyRequestLimit: isUnlimited ? -1 : FROST_MODELS['frost-1.5'].dailyRequestLimit,
-          canGenerateImages: true,
-          unlimited: isUnlimited,
-        },
-        'cool-2.0': {
-          usedToday: getDailyImageUsage(userKey, 'cool-2.0'),
-          dailyLimit: isUnlimited ? -1 : FROST_MODELS['cool-2.0'].dailyImageLimit,
-          requestsUsedToday: getDailyRequestUsage(userKey, 'cool-2.0'),
-          dailyRequestLimit: isUnlimited ? -1 : FROST_MODELS['cool-2.0'].dailyRequestLimit,
-          canGenerateImages: true,
-          unlimited: isUnlimited,
-        },
-      },
+      models: modelsPayload,
     });
   }
 
@@ -534,10 +519,11 @@ export async function handler(event: NetlifyEvent): Promise<NetlifyResponse> {
   if (method === 'POST' && route === '/frost/chat') {
     try {
       const identity = await resolveCallerIdentity(event.headers);
-      const isUnlimited = Boolean(identity?.isAdmin);
+      const isUnlimited = Boolean(identity?.isAdmin || identity?.unlimitedAi);
+      const userPlan: UserPlan = identity?.plan || 'free';
       const body = parseJsonBody(event);
       const {
-        modelId = 'glace-1.0',
+        modelId = 'cool-2.0',
         prompt = '',
         history = [],
         images = [],
@@ -545,9 +531,25 @@ export async function handler(event: NetlifyEvent): Promise<NetlifyResponse> {
         userId = 'guest',
       } = body;
 
+      const resolvedModelId = (modelId in FROST_MODELS ? modelId : 'cool-2.0') as FrostModelId;
       const effectiveUserId = identity?.uid || userId;
-      const modelSpec = FROST_MODELS[modelId] || FROST_MODELS['glace-1.0'];
+      const modelSpec = FROST_MODELS[resolvedModelId];
+      const quota = getModelQuotaForPlan(userPlan, resolvedModelId, isUnlimited);
       const ai = await getAiClient(authHeader);
+
+      const reqUsed = getDailyRequestUsage(effectiveUserId, resolvedModelId);
+      if (!isUnlimited && quota.dailyRequestLimit !== -1 && reqUsed >= quota.dailyRequestLimit) {
+        return json(200, {
+          text: `You have reached today's daily limit for ${modelSpec.name} on the ${userPlan.toUpperCase()} plan (${quota.dailyRequestLimit}/${quota.dailyRequestLimit} requests today). Switch models, upgrade your plan, or try again tomorrow.`,
+          modelId: resolvedModelId,
+          limitReached: true,
+          requestUsage: {
+            usedToday: reqUsed,
+            dailyLimit: quota.dailyRequestLimit,
+            unlimited: false,
+          },
+        });
+      }
 
       const wantsImage =
         Boolean(createImage) ||
@@ -556,14 +558,15 @@ export async function handler(event: NetlifyEvent): Promise<NetlifyResponse> {
         );
 
       if (wantsImage) {
-        const used = getDailyImageUsage(effectiveUserId, modelId);
-        if (!isUnlimited && used >= modelSpec.dailyImageLimit) {
+        const used = getDailyImageUsage(effectiveUserId, resolvedModelId);
+        if (!isUnlimited && quota.dailyImageLimit !== -1 && used >= quota.dailyImageLimit) {
           return json(200, {
-            text: `You have reached today's image generation limit for ${modelSpec.name} (${modelSpec.dailyImageLimit}/${modelSpec.dailyImageLimit} images today). Switch models or try again tomorrow.`,
-            modelId,
+            text: `You have reached today's image generation limit for ${modelSpec.name} on the ${userPlan.toUpperCase()} plan (${quota.dailyImageLimit}/${quota.dailyImageLimit} images today). Switch models, upgrade your plan, or try again tomorrow.`,
+            modelId: resolvedModelId,
             limitReached: true,
           });
         }
+        const newReqCount = incrementDailyRequestUsage(effectiveUserId, resolvedModelId);
 
         let generatedImage = '';
         let caption = '';
@@ -622,7 +625,7 @@ Requirements:
                     'You are an expert vector illustrator inside Frost AI. Output ONLY clean, standalone SVG markup starting with <svg and ending with </svg>.',
                 },
               },
-              6000
+              8000
             );
 
             const cleanedSvg = sanitizeSvg(svgResp.text || '');
@@ -644,37 +647,38 @@ Requirements:
           caption = `Created vector visual using **${modelSpec.name}** illustration studio.`;
         }
 
-        const newCount = incrementDailyImageUsage(effectiveUserId, modelId);
+        const newCount = incrementDailyImageUsage(effectiveUserId, resolvedModelId);
         return json(200, {
           text: isUnlimited
-            ? `${caption} (Admin Unlimited AI). You can download it or insert it directly into any quiz question.`
-            : `${caption} (${newCount}/${modelSpec.dailyImageLimit} daily image quota used). You can download it or insert it directly into any quiz question.`,
+            ? `${caption} (Unlimited AI). You can download it or insert it directly into any quiz question.`
+            : `${caption} (${newCount}/${quota.dailyImageLimit} daily image quota used). You can download it or insert it directly into any quiz question.`,
           generatedImage,
-          modelId,
+          modelId: resolvedModelId,
           usage: {
             usedToday: newCount,
-            dailyLimit: isUnlimited ? -1 : modelSpec.dailyImageLimit,
+            dailyLimit: quota.dailyImageLimit,
+            unlimited: isUnlimited,
+          },
+          requestUsage: {
+            usedToday: newReqCount,
+            dailyLimit: quota.dailyRequestLimit,
             unlimited: isUnlimited,
           },
         });
       }
 
-      const reqUsed = getDailyRequestUsage(effectiveUserId, modelId);
-      if (!isUnlimited && reqUsed >= modelSpec.dailyRequestLimit) {
-        return json(200, {
-          text: `You have reached today's daily request limit for ${modelSpec.name} (${modelSpec.dailyRequestLimit}/${modelSpec.dailyRequestLimit} requests today). Switch models (e.g. Sub Zero 0.5) or try again tomorrow.`,
-          modelId,
-          limitReached: true,
-        });
-      }
+      const newReqCount = incrementDailyRequestUsage(effectiveUserId, resolvedModelId);
 
       const parts: any[] = [];
+      const interactionInput: any[] = [];
       if (Array.isArray(history) && history.length > 0) {
         const transcript = history
           .slice(-10)
           .map((m: any) => `${m.role === 'user' ? 'User' : 'Frost AI'}: ${m.text}`)
           .join('\n');
-        parts.push({ text: `Previous conversation context:\n${transcript}\n\nCurrent user message:` });
+        const ctxText = `Previous conversation context:\n${transcript}\n\nCurrent user request:`;
+        parts.push({ text: ctxText });
+        interactionInput.push({ type: 'text', text: ctxText });
       }
 
       if (Array.isArray(images)) {
@@ -682,26 +686,62 @@ Requirements:
           const parsed = typeof img === 'string' ? parseDataUrl(img) : null;
           if (parsed) {
             parts.push({ inlineData: { mimeType: parsed.mimeType, data: parsed.data } });
+            interactionInput.push({
+              type: 'image',
+              mime_type: parsed.mimeType,
+              data: parsed.data,
+            });
           }
         }
       }
 
-      parts.push({ text: prompt || 'Hello Frost AI, how can you help me today?' });
+      const userPromptText = prompt || 'Hello Frost AI, how can you help me solve today\'s tasks?';
+      parts.push({ text: userPromptText });
+      interactionInput.push({ type: 'text', text: userPromptText });
 
-      const response = await generateWithFallback(ai, modelSpec.geminiModel, {
-        contents: { parts },
-        config: {
-          systemInstruction: modelSpec.systemPersona,
-        },
-      });
+      let replyText = '';
+      if (resolvedModelId === 'cool-2.0') {
+        try {
+          let timer: any;
+          const timeoutPromise = new Promise<null>((_, reject) => {
+            timer = setTimeout(() => reject(new Error('TIMEOUT')), 18000);
+          });
+          const interactionPromise = ai.interactions.create({
+            model: modelSpec.geminiModel,
+            input: interactionInput.length === 1 ? userPromptText : interactionInput,
+            system_instruction: modelSpec.systemPersona,
+            generation_config: { thinking_level: 'high' },
+            store: false,
+          });
+          const interaction: any = await Promise.race([interactionPromise, timeoutPromise]);
+          clearTimeout(timer);
+          replyText = interaction?.output_text?.trim() || '';
+        } catch (coolErr: any) {
+          console.warn('Netlify Cool 2.0 Interactions API fallback:', coolErr?.message || coolErr);
+        }
+      }
 
-      const newReqCount = incrementDailyRequestUsage(effectiveUserId, modelId);
+      if (!replyText) {
+        const response = await generateWithFallback(
+          ai,
+          modelSpec.geminiModel,
+          {
+            contents: { parts },
+            config: {
+              systemInstruction: modelSpec.systemPersona,
+            },
+          },
+          15000
+        );
+        replyText = response.text || '';
+      }
+
       return json(200, {
-        text: response.text || 'I could not generate a response. Please try again.',
-        modelId,
+        text: replyText || 'I could not generate a response. Please try again.',
+        modelId: resolvedModelId,
         requestUsage: {
           usedToday: newReqCount,
-          dailyLimit: isUnlimited ? -1 : modelSpec.dailyRequestLimit,
+          dailyLimit: quota.dailyRequestLimit,
           unlimited: isUnlimited,
         },
       });
@@ -712,14 +752,15 @@ Requirements:
     }
   }
 
-  // 4. Frost AI Quiz Generator
+  // 4. Frost AI Quiz Generator (up to 60 questions on Cool 2.0 / Pro / Admin)
   if (method === 'POST' && route === '/frost/generate-quiz') {
     try {
       const identity = await resolveCallerIdentity(event.headers);
-      const isUnlimited = Boolean(identity?.isAdmin);
+      const isUnlimited = Boolean(identity?.isAdmin || identity?.unlimitedAi);
+      const userPlan: UserPlan = identity?.plan || 'free';
       const body = parseJsonBody(event);
       const {
-        modelId = 'frost-1.5',
+        modelId = 'cool-2.0',
         prompt = '',
         sourceText = '',
         images = [],
@@ -727,46 +768,41 @@ Requirements:
         questionTypes = ['multiple_choice', 'multiple_select', 'true_false', 'short_answer'],
         difficulty = 'mixed',
         defaultPoints = 2,
+        userId = 'guest',
       } = body;
 
-      const modelSpec = FROST_MODELS[modelId] || FROST_MODELS['frost-1.5'];
+      const resolvedModelId = (modelId in FROST_MODELS ? modelId : 'cool-2.0') as FrostModelId;
+      const effectiveUserId = identity?.uid || userId;
+      const modelSpec = FROST_MODELS[resolvedModelId];
+      const quota = getModelQuotaForPlan(userPlan, resolvedModelId, isUnlimited);
       const ai = await getAiClient(authHeader);
-      const maxQuestions = isUnlimited ? 50 : 25;
-      const clampedCount = Math.min(Math.max(Number(questionCount) || 5, 1), maxQuestions);
+
+      const reqUsed = getDailyRequestUsage(effectiveUserId, resolvedModelId);
+      if (!isUnlimited && quota.dailyRequestLimit !== -1 && reqUsed >= quota.dailyRequestLimit) {
+        return json(429, {
+          error: `You have reached today's daily limit for ${modelSpec.name} on the ${userPlan.toUpperCase()} plan (${quota.dailyRequestLimit}/${quota.dailyRequestLimit} requests today). Switch models, upgrade your plan, or try again tomorrow.`,
+          limitReached: true,
+        });
+      }
+
+      const maxQuestions = quota.maxQuizQuestions;
+      const clampedCount = Math.min(Math.max(Math.round(Number(questionCount) || 5), 1), maxQuestions);
       const allowedTypes =
         Array.isArray(questionTypes) && questionTypes.length > 0
           ? questionTypes
           : ['multiple_choice'];
 
-      const instruction = `You are Frost AI (${modelSpec.name}), an expert assessment designer.
-Generate exactly ${clampedCount} high-quality quiz questions from the user's prompt, source text, and/or attached images.
-Allowed question types to use (distribute cleanly across these): ${allowedTypes.join(', ')}.
-Difficulty: ${difficulty}. Default points per question: ${defaultPoints}.
-Rules for each question object:
-- "type": MUST be one of [${allowedTypes.join(', ')}].
-- "promptHtml": Clear HTML question text (supports <b>, <i>, <sup>, <sub> for math/chemistry formulas).
-- "correctionHtml": Detailed explanation/correction shown to the candidate.
-- "points": number (can be decimal like 1.5 or ${defaultPoints}).
-- "difficulty": "easy" | "medium" | "hard".
-- "options": For choice/matching/ordering/categorization types, provide 2 to 5 options with { "text", "isCorrect", "matchTarget", "categoryBucket" }. For multiple_choice/true_false/yes_no/dropdown/image_choice, exactly 1 option has isCorrect=true. For multiple_select, 1-3 options have isCorrect=true.
-- "acceptedAnswers": For short_answer, fill_blank, sentence_correction, acronym_expansion, translation, math_equation, chemical_formula, provide array of 1-3 accepted answers.
-- "numericAnswer": For numeric_input, slider_value, unit_conversion, provide the exact number.
-- "unitExpected": For unit_conversion, provide expected unit string (e.g. "m/s", "km", "kg").
-- "codeLanguage": For code_editor or sql_query, provide language name (e.g. "javascript", "python", "sql").
-- "starterCode": Optional starter code.`;
+      const newReqCount = incrementDailyRequestUsage(effectiveUserId, resolvedModelId);
 
-      const parts: any[] = [];
+      const imageParts: any[] = [];
       if (Array.isArray(images)) {
         for (const img of images.slice(0, 5)) {
           const parsed = typeof img === 'string' ? parseDataUrl(img) : null;
           if (parsed) {
-            parts.push({ inlineData: { mimeType: parsed.mimeType, data: parsed.data } });
+            imageParts.push({ inlineData: { mimeType: parsed.mimeType, data: parsed.data } });
           }
         }
       }
-      parts.push({
-        text: `${instruction}\n\nUser Prompt: ${prompt || 'Create a comprehensive assessment.'}\n\nSource Material / Notes:\n${sourceText || '(Use prompt and/or attached images)'}`,
-      });
 
       const quizSchema = {
         type: Type.OBJECT,
@@ -812,24 +848,35 @@ Rules for each question object:
         },
       };
 
-      const response = await generateWithFallback(
-        ai,
-        modelSpec.geminiModel,
-        {
-          contents: { parts },
-          config: {
-            responseMimeType: 'application/json',
-            responseSchema: quizSchema,
-          },
-        },
-        8000
-      );
+      const runQuizBatch = async (count: number, focusNote: string) => {
+        const instruction = `You are Frost AI (${modelSpec.name}), an expert assessment designer.
+Generate exactly ${count} unique, non-overlapping, high-quality quiz questions from the user's prompt, source text, and/or attached images.
+${focusNote}
+Allowed question types to use (distribute cleanly across these): ${allowedTypes.join(', ')}.
+Difficulty: ${difficulty}. Default points per question: ${defaultPoints}.
+Rules for each question object:
+- "type": MUST be one of [${allowedTypes.join(', ')}].
+- "promptHtml": Clear HTML question text (supports <b>, <i>, <sup>, <sub> for math/chemistry formulas).
+- "correctionHtml": Detailed step-by-step explanation/correction shown to the candidate.
+- "points": number (can be decimal like 1.5 or ${defaultPoints}).
+- "difficulty": "easy" | "medium" | "hard".
+- "options": For choice/matching/ordering/categorization types, provide 2 to 5 options with { "text", "isCorrect", "matchTarget", "categoryBucket" }. For multiple_choice/true_false/yes_no/dropdown/image_choice, exactly 1 option has isCorrect=true. For multiple_select, 1-3 options have isCorrect=true.
+- "acceptedAnswers": For short_answer, fill_blank, sentence_correction, acronym_expansion, translation, math_equation, chemical_formula, provide array of 1-3 accepted answers.
+- "numericAnswer": For numeric_input, slider_value, unit_conversion, provide the exact number.
+- "unitExpected": For unit_conversion, provide expected unit string (e.g. "m/s", "km", "kg").
+- "codeLanguage": For code_editor or sql_query, provide language name (e.g. "javascript", "python", "sql").
+- "starterCode": Optional starter code.`;
 
-      let parsed = parseJsonSafe(response.text || '{}');
-      if (!Array.isArray(parsed.questions) || parsed.questions.length === 0) {
-        const retryResp = await generateWithFallback(
+        const parts = [
+          ...imageParts,
+          {
+            text: `${instruction}\n\nUser Prompt: ${prompt || 'Create a comprehensive assessment.'}\n\nSource Material / Notes:\n${sourceText || '(Use prompt and/or attached images)'}`,
+          },
+        ];
+
+        const response = await generateWithFallback(
           ai,
-          'gemini-3.5-flash-lite',
+          modelSpec.geminiModel,
           {
             contents: { parts },
             config: {
@@ -837,21 +884,79 @@ Rules for each question object:
               responseSchema: quizSchema,
             },
           },
-          8000
+          16000
         );
-        parsed = parseJsonSafe(retryResp.text || '{}');
+
+        let parsed = parseJsonSafe(response.text || '{}');
+        if (!Array.isArray(parsed.questions) || parsed.questions.length === 0) {
+          const retryResp = await generateWithFallback(
+            ai,
+            'gemini-3.5-flash-lite',
+            {
+              contents: { parts },
+              config: {
+                responseMimeType: 'application/json',
+                responseSchema: quizSchema,
+              },
+            },
+            14000
+          );
+          parsed = parseJsonSafe(retryResp.text || '{}');
+        }
+        return parsed;
+      };
+
+      let combinedTitle = '';
+      let combinedDescription = '';
+      let rawQuestions: any[] = [];
+
+      if (clampedCount > 25) {
+        const batch1Count = Math.ceil(clampedCount / 2);
+        const batch2Count = clampedCount - batch1Count;
+        const [resA, resB] = await Promise.all([
+          runQuizBatch(batch1Count, `Batch 1 of 2: Core principles & foundational mastery (1-${batch1Count}).`),
+          runQuizBatch(batch2Count, `Batch 2 of 2: Applied scenarios, edge cases & synthesis (${batch1Count + 1}-${clampedCount}). Do NOT repeat Batch 1 prompts.`),
+        ]);
+        combinedTitle = resA.title || resB.title || 'Frost AI Generated Assessment';
+        combinedDescription = resA.description || resB.description || 'Generated automatically by Frost AI.';
+        rawQuestions = [
+          ...(Array.isArray(resA.questions) ? resA.questions : []),
+          ...(Array.isArray(resB.questions) ? resB.questions : []),
+        ];
+      } else {
+        const singleRes = await runQuizBatch(clampedCount, 'Cover the topic thoroughly and clearly.');
+        combinedTitle = singleRes.title || 'Frost AI Generated Assessment';
+        combinedDescription = singleRes.description || 'Generated automatically by Frost AI.';
+        rawQuestions = Array.isArray(singleRes.questions) ? singleRes.questions : [];
       }
 
-      const normalizedQuestions = (Array.isArray(parsed.questions) ? parsed.questions : []).map((q: any) => ({
+      const seenPrompts = new Set<string>();
+      const dedupedQuestions: any[] = [];
+      for (const q of rawQuestions) {
+        const key = String(q?.promptHtml || '')
+          .replace(/<[^>]+>/g, '')
+          .trim()
+          .toLowerCase();
+        if (!key || seenPrompts.has(key)) continue;
+        seenPrompts.add(key);
+        dedupedQuestions.push(q);
+      }
+
+      const normalizedQuestions = dedupedQuestions.slice(0, clampedCount).map((q: any) => ({
         ...q,
         type: typeof q?.type === 'string' ? q.type.replace(/-/g, '_') : 'multiple_choice',
       }));
 
       return json(200, {
-        title: parsed.title || 'Frost AI Generated Assessment',
-        description: parsed.description || 'Generated automatically by Frost AI.',
+        title: combinedTitle || 'Frost AI Generated Assessment',
+        description: combinedDescription || 'Generated automatically by Frost AI.',
         questions: normalizedQuestions,
-        modelId,
+        modelId: resolvedModelId,
+        requestUsage: {
+          usedToday: newReqCount,
+          dailyLimit: quota.dailyRequestLimit,
+          unlimited: isUnlimited,
+        },
       });
     } catch (err: any) {
       const msg = err?.message || 'Failed to generate quiz questions with Frost AI.';
@@ -874,7 +979,8 @@ Rules for each question object:
         strictness = 'balanced',
       } = body;
 
-      const modelSpec = FROST_MODELS[modelId] || FROST_MODELS['frost-1.5'];
+      const safeModelId = (modelId in FROST_MODELS ? modelId : 'frost-1.5') as keyof typeof FROST_MODELS;
+      const modelSpec = FROST_MODELS[safeModelId];
       const ai = await getAiClient(authHeader);
 
       const prompt = `Grade the candidate's response fairly with strictness="${strictness}".

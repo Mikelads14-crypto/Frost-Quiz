@@ -11,6 +11,7 @@
         "photoURL": { "type": "string", "maxLength": 500 },
         "preferredModel": { "type": "string", "enum": ["glace-1.0", "sub-zero-0.5", "frost-1.5", "cool-2.0"] },
         "role": { "type": "string", "enum": ["user", "admin"] },
+        "plan": { "type": "string", "enum": ["free", "plus", "pro"] },
         "unlimitedAi": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }

@@ -56,8 +56,7 @@ service cloud.firestore {
     // Entity Validation Blueprints
     function isValidUserProfile(data, userId) {
       return data.keys().hasAll(['uid', 'displayName', 'email', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'displayName', 'email', 'photoURL', 'preferredModel', 'role', 'unlimitedAi', 'createdAt', 'updatedAt'])
-        && data.uid == request.auth.uid
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'photoURL', 'preferredModel', 'role', 'plan', 'unlimitedAi', 'createdAt', 'updatedAt'])
         && data.uid == userId
         && isValidId(data.uid)
         && isValidNonEmptyString(data.displayName, 120)
@@ -65,6 +64,7 @@ service cloud.firestore {
         && (!('photoURL' in data) || isValidString(data.photoURL, 500))
         && (!('preferredModel' in data) || data.preferredModel in ['glace-1.0', 'sub-zero-0.5', 'frost-1.5', 'cool-2.0'])
         && (!('role' in data) || (data.role in ['user', 'admin'] && (data.role == 'user' || isSuperAdminEmail())))
+        && (!('plan' in data) || data.plan in ['free', 'plus', 'pro'])
         && (!('unlimitedAi' in data) || (data.unlimitedAi is bool && (data.unlimitedAi == false || isSuperAdminEmail())))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -313,16 +313,28 @@ service cloud.firestore {
       allow create: if isOwner(userId)
         && isValidId(userId)
         && isValidUserProfile(incoming(), userId)
+        && (!('plan' in incoming()) || incoming().plan == 'free' || isAdmin())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isOwner(userId)
+      allow update: if isSignedIn()
         && isValidId(userId)
         && resource != null
         && isValidUserProfile(incoming(), userId)
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoURL', 'preferredModel', 'role', 'unlimitedAi', 'updatedAt']);
+        && (
+          (
+            isOwner(userId)
+            && (!('plan' in incoming()) || (('plan' in existing()) && incoming().plan == existing().plan) || (!('plan' in existing()) && incoming().plan == 'free') || isAdmin())
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoURL', 'preferredModel', 'role', 'unlimitedAi', 'plan', 'updatedAt'])
+          )
+          ||
+          (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['plan', 'unlimitedAi', 'updatedAt'])
+          )
+        );
       allow delete: if isOwner(userId) && isValidId(userId);
 
       // Subcollection: /users/{userId}/frostChats/{chatId}

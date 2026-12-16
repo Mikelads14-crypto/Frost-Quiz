@@ -23,9 +23,11 @@ import {
   QuizDocument,
   QuizQuestion,
   SubmissionDocument,
+  UserPlan,
   UserProfileRecord,
 } from './types';
 import { DEFAULT_QUIZ_CONFIG, TOTAL_CONFIG_COUNT } from './data/quizConfigs';
+import { normalizeUserPlan, PLAN_LABELS } from './data/frostPlans';
 import { createDefaultQuestion } from './data/questionTypes';
 import {
   estimateJsonByteSize,
@@ -331,6 +333,8 @@ function FrostQuizApp() {
   const [liveSessions, setLiveSessions] = useState<LiveProctorSession[]>([]);
   const [adminAllChats, setAdminAllChats] = useState<FrostChatThread[]>([]);
   const [adminAllUsers, setAdminAllUsers] = useState<UserProfileRecord[]>([]);
+  const [userPlan, setUserPlan] = useState<UserPlan>('free');
+  const [userUnlimitedAi, setUserUnlimitedAi] = useState<boolean>(false);
 
   const isAdmin = Boolean(
     user?.email?.toLowerCase() === ADMIN_EMAIL && user?.emailVerified
@@ -425,15 +429,18 @@ function FrostQuizApp() {
               displayName: safeDisplayName,
               email: safeEmail,
               photoURL: safePhotoUrl,
-              preferredModel: 'glace-1.0',
+              preferredModel: 'cool-2.0',
               role: isAdminUser ? 'admin' : 'user',
+              plan: 'free',
               unlimitedAi: isAdminUser,
               createdAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
             });
-          } else if (isAdminUser) {
+          } else {
             const existingData = snap.data() || {};
-            if (existingData.role !== 'admin' || existingData.unlimitedAi !== true) {
+            setUserPlan(normalizeUserPlan(existingData.plan));
+            setUserUnlimitedAi(Boolean(isAdminUser || existingData.unlimitedAi));
+            if (isAdminUser && (existingData.role !== 'admin' || existingData.unlimitedAi !== true)) {
               await updateDoc(profileRef, {
                 role: 'admin',
                 unlimitedAi: true,
@@ -447,10 +454,29 @@ function FrostQuizApp() {
       } else {
         setAdminAllChats([]);
         setAdminAllUsers([]);
+        setUserPlan('free');
+        setUserUnlimitedAi(false);
       }
     });
     return unsub;
   }, []);
+
+  // Live subscription to current user's plan & AI quota privileges
+  useEffect(() => {
+    if (!authReady || !user || !isOnline) return;
+    const profileRef = doc(db, 'users', user.uid);
+    const unsub = onSnapshot(
+      profileRef,
+      (snap) => {
+        if (!snap.exists()) return;
+        const data = snap.data() || {};
+        setUserPlan(normalizeUserPlan(data.plan));
+        setUserUnlimitedAi(Boolean(isAdmin || data.unlimitedAi));
+      },
+      () => {}
+    );
+    return unsub;
+  }, [authReady, user, isOnline, isAdmin]);
 
   // Automatically sync server Gemini API key to Firestore /systemConfig/ai when Super Admin is online
   useEffect(() => {
@@ -1613,6 +1639,38 @@ function FrostQuizApp() {
     }
   };
 
+  const handleAdminUpdateUserPlan = async (
+    targetUserId: string,
+    nextPlan: UserPlan,
+    nextUnlimitedAi?: boolean
+  ) => {
+    if (!isAdmin) return;
+    const payload: Record<string, any> = {
+      plan: nextPlan,
+      updatedAt: serverTimestamp(),
+    };
+    if (typeof nextUnlimitedAi === 'boolean') {
+      payload.unlimitedAi = nextUnlimitedAi;
+    }
+    try {
+      await updateDoc(doc(db, 'users', targetUserId), payload);
+      setAdminAllUsers((prev) =>
+        prev.map((u) =>
+          u.uid === targetUserId
+            ? {
+                ...u,
+                plan: nextPlan,
+                ...(typeof nextUnlimitedAi === 'boolean' ? { unlimitedAi: nextUnlimitedAi } : {}),
+              }
+            : u
+        )
+      );
+      showToast(`Updated account plan to ${PLAN_LABELS[nextPlan].name}.`);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `users/${targetUserId}`);
+    }
+  };
+
   const handleImportFrostQuestions = (
     title: string,
     description: string,
@@ -2059,9 +2117,13 @@ function FrostQuizApp() {
               )}
             </div>
             <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">{user.email}</div>
-            {isAdmin && (
+            {isAdmin || userUnlimitedAi ? (
               <div className="text-[10px] font-mono text-emerald-600 dark:text-emerald-400 mt-0.5">
                 Unlimited AI Models Active
+              </div>
+            ) : (
+              <div className="text-[10px] font-mono text-sky-600 dark:text-sky-400 mt-0.5">
+                {PLAN_LABELS[userPlan].name} Plan
               </div>
             )}
           </div>
@@ -2467,7 +2529,8 @@ function FrostQuizApp() {
           {activeTab === 'frost_ai' && (
             <FrostAIView
               userId={user.uid}
-              isAdmin={isAdmin}
+              isAdmin={isAdmin || userUnlimitedAi}
+              userPlan={userPlan}
               threads={frostThreads}
               activeThreadId={activeFrostThreadId}
               onSelectThread={setActiveFrostThreadId}
@@ -2541,6 +2604,7 @@ function FrostQuizApp() {
               allChats={adminAllChats}
               allUsers={adminAllUsers}
               onDeleteAnyChat={handleAdminDeleteAnyChat}
+              onUpdateUserPlan={handleAdminUpdateUserPlan}
             />
           )}
         </main>
