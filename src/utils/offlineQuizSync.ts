@@ -1,8 +1,8 @@
-import { doc, serverTimestamp, writeBatch } from 'firebase/firestore';
-import { db } from '../firebase';
+import { doc, getDoc, serverTimestamp, writeBatch } from 'firebase/firestore';
+import { auth, db } from '../firebase';
 import { QuizDocument, SubmissionDocument } from '../types';
 import { DEFAULT_QUIZ_CONFIG } from '../data/quizConfigs';
-import { restoreFromFirestore, sanitizeForFirestore } from './sanitize';
+import { estimateJsonByteSize, restoreFromFirestore, sanitizeForFirestore } from './sanitize';
 
 const PUBLIC_QUIZ_CACHE_KEY = 'fq_public_quiz_cache_v1';
 const PENDING_SUBMISSIONS_KEY = 'fq_pending_submissions_v1';
@@ -18,6 +18,7 @@ export interface PendingSubmissionRecord {
   submission: SubmissionDocument;
   queuedAt: number;
   attempts: number;
+  lastError?: string;
 }
 
 export function isOfflineSyncError(err: unknown): boolean {
@@ -26,7 +27,7 @@ export function isOfflineSyncError(err: unknown): boolean {
     err instanceof Error
       ? `${err.message} ${(err as { code?: string }).code || ''}`
       : String(err || '');
-  return /offline|unavailable|network|failed to get|client is offline|ERR_INTERNET|fetch/i.test(
+  return /offline|unavailable|network|failed to get|client is offline|err_internet|fetch|deadline-exceeded|aborted|cancelled|timed out|load failed|could not reach|transport/i.test(
     msg
   );
 }
@@ -224,7 +225,25 @@ export async function writeSubmissionToFirestore(submission: SubmissionDocument)
   const subRef = doc(db, `quizzes/${submission.quizId}/submissions`, submission.id);
   const receiptRef = doc(db, `quizzes/${submission.quizId}/attemptReceipts`, submission.id);
 
-  batch.set(subRef, {
+  // Only include submittedByUid when the active authenticated user matches it;
+  // if the user signed out or changed accounts while offline, omit it so public submission rules allow sync.
+  const signedInUid = auth.currentUser?.uid || null;
+  const includeSubmittedByUid = Boolean(
+    submission.submittedByUid && signedInUid && signedInUid === submission.submittedByUid
+  );
+
+  const safeGradingStatus = ['auto_graded', 'pending_manual', 'graded'].includes(
+    submission.gradingStatus
+  )
+    ? submission.gradingStatus
+    : 'auto_graded';
+
+  const cleanWarnings = sanitizeForFirestore((submission.proctorWarnings || []).slice(0, 150));
+  const cleanSites = sanitizeForFirestore((submission.visitedSites || []).slice(0, 100));
+  const cleanAudio = sanitizeForFirestore((submission.audioTranscripts || []).slice(0, 150));
+  let cleanEvidence = sanitizeForFirestore((submission.evidenceUrls || []).slice(0, 24));
+
+  const buildPayload = () => ({
     id: submission.id,
     quizId: submission.quizId,
     quizOwnerId: submission.quizOwnerId,
@@ -232,7 +251,7 @@ export async function writeSubmissionToFirestore(submission: SubmissionDocument)
     candidateEmail:
       String(submission.candidateEmail || 'candidate@example.com').slice(0, 200) ||
       'candidate@example.com',
-    ...(submission.submittedByUid ? { submittedByUid: submission.submittedByUid } : {}),
+    ...(includeSubmittedByUid ? { submittedByUid: submission.submittedByUid } : {}),
     answers: sanitizeForFirestore(submission.answers || {}),
     grades: sanitizeForFirestore(submission.grades || {}),
     score: Number.isFinite(Number(submission.score)) ? Number(submission.score) : 0,
@@ -243,16 +262,36 @@ export async function writeSubmissionToFirestore(submission: SubmissionDocument)
       ? Math.min(100, Math.max(0, Number(submission.percentage)))
       : 0,
     passed: Boolean(submission.passed),
-    gradingStatus: submission.gradingStatus || 'auto_graded',
-    proctorWarningsCount: Math.max(0, Math.floor(Number(submission.proctorWarningsCount) || 0)),
-    proctorWarnings: sanitizeForFirestore((submission.proctorWarnings || []).slice(0, 150)),
-    visitedSites: sanitizeForFirestore((submission.visitedSites || []).slice(0, 100)),
-    audioTranscripts: sanitizeForFirestore((submission.audioTranscripts || []).slice(0, 150)),
-    evidenceUrls: sanitizeForFirestore((submission.evidenceUrls || []).slice(0, 12)),
+    gradingStatus: safeGradingStatus,
+    proctorWarningsCount: Math.max(
+      0,
+      Math.floor(Number(submission.proctorWarningsCount) || 0)
+    ),
+    proctorWarnings: cleanWarnings,
+    visitedSites: cleanSites,
+    audioTranscripts: cleanAudio,
+    evidenceUrls: cleanEvidence,
     timeSpentSeconds: Math.max(0, Math.floor(Number(submission.timeSpentSeconds) || 0)),
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   });
+
+  // Ensure document payload stays safely beneath Firestore's 1 MB document limit
+  let payload = buildPayload();
+  while (cleanEvidence.length > 0 && estimateJsonByteSize(payload) > 900_000) {
+    // Drop periodic audit checkpoints first before warning snapshots
+    const auditIdx = cleanEvidence.findIndex((e) =>
+      String(e?.label || '').startsWith('Offline Audit')
+    );
+    if (auditIdx >= 0) {
+      cleanEvidence = cleanEvidence.filter((_, i) => i !== auditIdx);
+    } else {
+      cleanEvidence = cleanEvidence.slice(0, cleanEvidence.length - 1);
+    }
+    payload = buildPayload();
+  }
+
+  batch.set(subRef, payload);
 
   batch.set(receiptRef, {
     id: submission.id,
@@ -264,11 +303,15 @@ export async function writeSubmissionToFirestore(submission: SubmissionDocument)
   await batch.commit();
 }
 
-let flushInFlightPromise: Promise<{ syncedCount: number; remainingCount: number }> | null = null;
+let flushInFlightPromise: Promise<{
+  syncedCount: number;
+  remainingCount: number;
+  firstError?: string;
+}> | null = null;
 
 export async function flushPendingSubmissions(
   onSynced?: (submission: SubmissionDocument) => void
-): Promise<{ syncedCount: number; remainingCount: number }> {
+): Promise<{ syncedCount: number; remainingCount: number; firstError?: string }> {
   if (flushInFlightPromise) {
     return flushInFlightPromise;
   }
@@ -282,8 +325,18 @@ export async function flushPendingSubmissions(
       return { syncedCount: 0, remainingCount: queue.length };
     }
 
+    // Ensure Auth ID token is fresh before syncing after an offline interval
+    if (auth.currentUser) {
+      try {
+        await auth.currentUser.getIdToken();
+      } catch {
+        // Non-blocking
+      }
+    }
+
     const remaining: PendingSubmissionRecord[] = [];
     let syncedCount = 0;
+    let firstError: string | undefined;
 
     for (let i = 0; i < queue.length; i++) {
       const record = queue[i];
@@ -300,18 +353,40 @@ export async function flushPendingSubmissions(
           remaining.push(record, ...queue.slice(i + 1));
           break;
         }
-        const nextAttempts = (record.attempts || 0) + 1;
-        if (nextAttempts < 12) {
-          remaining.push({
-            ...record,
-            attempts: nextAttempts,
-          });
+
+        // Check if this submission was already delivered in an earlier interrupted retry
+        try {
+          const receiptSnap = await getDoc(
+            doc(
+              db,
+              `quizzes/${record.submission.quizId}/attemptReceipts`,
+              record.submission.id
+            )
+          );
+          if (receiptSnap.exists()) {
+            syncedCount++;
+            try {
+              onSynced?.(restoreFromFirestore(record.submission));
+            } catch {}
+            continue;
+          }
+        } catch {}
+
+        const errMsg =
+          err instanceof Error ? err.message : String(err || 'Unable to sync submission.');
+        if (!firstError) {
+          firstError = errMsg;
         }
+        remaining.push({
+          ...record,
+          attempts: (record.attempts || 0) + 1,
+          lastError: errMsg,
+        });
       }
     }
 
     writePendingSubmissions(remaining);
-    return { syncedCount, remainingCount: remaining.length };
+    return { syncedCount, remainingCount: remaining.length, firstError };
   })().finally(() => {
     flushInFlightPromise = null;
   });

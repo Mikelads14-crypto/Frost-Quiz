@@ -29,17 +29,18 @@ export async function checkActiveInternet(timeoutMs = 4500): Promise<boolean> {
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     return false;
   }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
     const res = await fetch(`/api/health?t=${Date.now()}`, {
       method: 'GET',
       cache: 'no-store',
       signal: controller.signal,
     });
-    clearTimeout(timer);
     return res.ok || res.status < 500;
   } catch {
-    return typeof navigator !== 'undefined' ? navigator.onLine : false;
+    return false;
+  } finally {
+    clearTimeout(timer);
   }
 }

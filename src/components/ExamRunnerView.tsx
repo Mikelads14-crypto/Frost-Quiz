@@ -52,6 +52,8 @@ import {
   Lock,
   WifiOff,
   RefreshCw,
+  Maximize2,
+  ShieldCheck,
 } from 'lucide-react';
 import { FrostLogo } from './FrostLogo';
 
@@ -196,9 +198,12 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
 
   const isOnline = useOnlineStatus();
   const allowOffline = config.allowOfflineAccess !== false;
+  const supportsDisplayMedia =
+    typeof navigator !== 'undefined' && Boolean(navigator.mediaDevices?.getDisplayMedia);
   const [startingExam, setStartingExam] = useState(false);
   const [savedOfflinePending, setSavedOfflinePending] = useState(false);
   const [syncingPendingNow, setSyncingPendingNow] = useState(false);
+  const [syncErrorMessage, setSyncErrorMessage] = useState<string | null>(null);
   const [savedDraftMeta, setSavedDraftMeta] = useState<{
     candidateName: string;
     candidateEmail: string;
@@ -208,6 +213,9 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
     currentPage: number;
     elapsedSeconds: number;
     totalSecondsLeft: number;
+    warnings: ProctorWarningEvent[];
+    visitedSites: VisitedSiteLog[];
+    audioTranscripts: AudioTranscriptEntry[];
   } | null>(() => {
     if (config.allowResumeOnRefresh === false) return null;
     try {
@@ -224,6 +232,9 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
           currentPage: Math.max(0, Number(parsed.currentPage) || 0),
           elapsedSeconds: Math.max(0, Number(parsed.elapsedSeconds) || 0),
           totalSecondsLeft: Math.max(0, Number(parsed.totalSecondsLeft) || config.totalTimeMinutes * 60),
+          warnings: Array.isArray(parsed.warnings) ? parsed.warnings : [],
+          visitedSites: Array.isArray(parsed.visitedSites) ? parsed.visitedSites : [],
+          audioTranscripts: Array.isArray(parsed.audioTranscripts) ? parsed.audioTranscripts : [],
         };
       }
     } catch {}
@@ -235,6 +246,7 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
   const [screenReady, setScreenReady] = useState(false);
   const [micReady, setMicReady] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isExtendedDisplay, setIsExtendedDisplay] = useState(false);
   const [rtcFaceLive, setRtcFaceLive] = useState(false);
   const [warnings, setWarnings] = useState<ProctorWarningEvent[]>([]);
   const [visitedSites, setVisitedSites] = useState<VisitedSiteLog[]>([]);
@@ -247,6 +259,8 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
   const faceDetectorBrokenRef = useRef<boolean>(false);
   const consecutiveMissingChecksRef = useRef<number>(0);
   const lastFaceMissingWarnAtRef = useRef<number>(0);
+  const lastMultiMonitorWarnAtRef = useRef<number>(0);
+  const wasOnlineRef = useRef<boolean>(isOnline);
 
   // Final result state
   const [finalSubmission, setFinalSubmission] = useState<SubmissionDocument | null>(null);
@@ -414,7 +428,22 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
       label,
       timestamp: new Date().toISOString(),
     };
-    setEvidenceUrls((prev) => [ref, ...prev].slice(0, 12));
+    setEvidenceUrls((prev) => {
+      const merged = [ref, ...prev];
+      const priority = merged.filter((item) => !item.label.startsWith('Offline Audit'));
+      const periodic = merged.filter((item) => item.label.startsWith('Offline Audit'));
+      const kept: EvidenceSnapshotRef[] = [];
+      let totalChars = 0;
+
+      for (const item of [...priority, ...periodic]) {
+        if (kept.length >= 22) break;
+        const size = item.url.length + 128;
+        if (totalChars + size > 380_000 && kept.length >= 4) continue;
+        kept.push(item);
+        totalChars += size;
+      }
+      return kept;
+    });
     return ref;
   };
 
@@ -504,7 +533,7 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
     }
   }, [quiz, allowOffline]);
 
-  // Persist local draft progress during active exam when allowResumeOnRefresh is enabled
+  // Persist local draft progress + proctor state during active exam when allowResumeOnRefresh is enabled
   useEffect(() => {
     if (phase !== 'exam' || config.allowResumeOnRefresh === false || activeQuestions.length === 0) {
       return;
@@ -522,6 +551,9 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
             currentPage,
             elapsedSeconds,
             totalSecondsLeft,
+            warnings: warnings.slice(0, 50),
+            visitedSites: visitedSites.slice(0, 40),
+            audioTranscripts: audioTranscripts.slice(0, 50),
             updatedAt: Date.now(),
           })
         );
@@ -542,20 +574,32 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
     currentPage,
     elapsedSeconds,
     totalSecondsLeft,
+    warnings,
+    visitedSites,
+    audioTranscripts,
   ]);
 
   // Automatically flush queued offline submission if connectivity returns on the Score Screen
   useEffect(() => {
     if (phase !== 'submitted' || !savedOfflinePending || !isOnline || !finalSubmission) return;
     let cancelled = false;
-    flushPendingSubmissions((syncedSub) => {
-      if (!cancelled && syncedSub.id === finalSubmission.id) {
-        setSavedOfflinePending(false);
-        void onSubmitted?.(syncedSub);
+    const timer = setTimeout(async () => {
+      const internetOk = await checkActiveInternet();
+      if (!internetOk || cancelled) return;
+      const res = await flushPendingSubmissions((syncedSub) => {
+        if (!cancelled && syncedSub.id === finalSubmission.id) {
+          setSavedOfflinePending(false);
+          setSyncErrorMessage(null);
+          void onSubmitted?.(syncedSub);
+        }
+      });
+      if (!cancelled && res.firstError) {
+        setSyncErrorMessage(res.firstError);
       }
-    });
+    }, 450);
     return () => {
       cancelled = true;
+      clearTimeout(timer);
     };
   }, [phase, savedOfflinePending, isOnline, finalSubmission, onSubmitted]);
 
@@ -579,6 +623,36 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
       setShowCrosscheckModal(false);
 
       try {
+        // Capture closing proctor evidence snapshot before tearing down streams
+        let closingEvidence = evidenceRef.current;
+        if (config.proctoringEnabled) {
+          const added: EvidenceSnapshotRef[] = [];
+          const faceCloseUrl = captureFrame(faceVideoRef.current, 320, 0.5);
+          if (faceCloseUrl && faceCloseUrl.length <= 90_000) {
+            added.push({
+              id: generateSafeId('ev'),
+              kind: 'face',
+              url: faceCloseUrl,
+              label: 'Exam Finish Face Check',
+              timestamp: new Date().toISOString(),
+            });
+          }
+          const screenCloseUrl = captureFrame(screenVideoRef.current, 320, 0.5);
+          if (screenCloseUrl && screenCloseUrl.length <= 90_000) {
+            added.push({
+              id: generateSafeId('ev'),
+              kind: 'screen',
+              url: screenCloseUrl,
+              label: 'Exam Finish Screen Display',
+              timestamp: new Date().toISOString(),
+            });
+          }
+          if (added.length > 0) {
+            closingEvidence = [...added, ...closingEvidence].slice(0, 24);
+            setEvidenceUrls(closingEvidence);
+          }
+        }
+
         let authHeaders: Record<string, string> = {};
         try {
           const token = await auth.currentUser?.getIdToken();
@@ -673,7 +747,7 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
           proctorWarnings: warningsRef.current.slice(0, 100),
           visitedSites: visitedSitesRef.current.slice(0, 80),
           audioTranscripts: audioRef.current.slice(0, 120),
-          evidenceUrls: evidenceRef.current.slice(0, 30),
+          evidenceUrls: closingEvidence.slice(0, 24),
           timeSpentSeconds: elapsedRef.current,
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString(),
@@ -957,6 +1031,15 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
         micStreamRef.current?.getTracks().forEach((t) => t.stop());
         const audioStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
         micStreamRef.current = audioStream;
+        const audioTrack = audioStream.getAudioTracks()[0];
+        if (audioTrack) {
+          audioTrack.onended = () => {
+            setMicReady(false);
+            if (phaseRef.current === 'exam' && config.proctoringEnabled) {
+              logProctorWarning('audio_speech', 'Microphone disconnected during exam.', 'high');
+            }
+          };
+        }
         gotAudio = true;
 
         const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
@@ -1067,7 +1150,7 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
       rtcPublisherRef.current?.notifyStreamUpdated('face');
     }
     return gotAudio;
-  }, [config.maxAudioNoiseEvents, logProctorWarning]);
+  }, [config.maxAudioNoiseEvents, config.proctoringEnabled, logProctorWarning]);
 
   // Start exam handler (validates online/offline policy, Name, Email, Expiry, Passcode, Pool, and initiates Proctoring)
   const beginExamSession = async (resumeDraft = false) => {
@@ -1253,6 +1336,9 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
       setElapsedSeconds(savedDraftMeta.elapsedSeconds);
       setCurrentPage(savedDraftMeta.currentPage);
       setQuestionSecondsLeft(pool[0]?.perQuestionSeconds || config.perQuestionSeconds);
+      if (savedDraftMeta.warnings?.length) setWarnings(savedDraftMeta.warnings);
+      if (savedDraftMeta.visitedSites?.length) setVisitedSites(savedDraftMeta.visitedSites);
+      if (savedDraftMeta.audioTranscripts?.length) setAudioTranscripts(savedDraftMeta.audioTranscripts);
     } else {
       setTotalSecondsLeft(config.totalTimeMinutes * 60);
       setQuestionSecondsLeft(pool[0]?.perQuestionSeconds || config.perQuestionSeconds);
@@ -1260,7 +1346,7 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
       setCurrentPage(0);
     }
 
-    // Initialize live proctoring media, WebRTC video publisher, optional WS relay, & Firestore session
+    // Initialize strict proctoring checks, media, WebRTC publisher, & Firestore session
     if (config.proctoringEnabled) {
       terminatedByCreatorRef.current = false;
       enteredFullscreenRef.current = false;
@@ -1268,17 +1354,48 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
       rtcScreenConnectedRef.current = false;
       setRtcFaceLive(false);
 
-      let camOk = !config.requireWebcam;
-      let scrOk = !config.requireScreenShare;
+      const extendedMonitor = Boolean((window.screen as any)?.isExtended);
+      setIsExtendedDisplay(extendedMonitor);
+      if (config.detectMultipleMonitors && extendedMonitor) {
+        setStartError(
+          'Strict Proctoring blocked entry: Multiple/extended displays detected. Please disconnect secondary monitors and try again.'
+        );
+        return;
+      }
 
-      if (config.requireScreenShare) {
+      let camOk = !config.requireWebcam;
+      let scrOk = !config.requireScreenShare || !supportsDisplayMedia;
+      let micOk = !config.requireMicrophone;
+
+      if (config.requireScreenShare && supportsDisplayMedia) {
         scrOk = await startScreenProctoring();
+        if (!scrOk) {
+          cleanupProctoring(false);
+          setStartError(
+            'Strict Proctoring requires screen display sharing before entering this exam. Click Start and select your entire screen to continue.'
+          );
+          return;
+        }
       }
       if (config.requireWebcam) {
         camOk = await startWebcamProctoring();
+        if (!camOk) {
+          cleanupProctoring(false);
+          setStartError(
+            'Strict Proctoring requires live webcam access before entering this exam. Please grant camera permission and try again.'
+          );
+          return;
+        }
       }
       if (config.requireMicrophone) {
-        await startMicProctoring();
+        micOk = await startMicProctoring();
+        if (!micOk) {
+          cleanupProctoring(false);
+          setStartError(
+            'Strict Proctoring requires microphone access before entering this exam. Please grant microphone permission and try again.'
+          );
+          return;
+        }
       }
 
       if (config.detectFullscreenExit && document.documentElement.requestFullscreen) {
@@ -1291,6 +1408,17 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
         } catch {
           setIsFullscreen(Boolean(document.fullscreenElement));
         }
+      }
+
+      if (!onlineNow) {
+        const offlineNoticeLog: VisitedSiteLog = {
+          id: generateSafeId('site'),
+          site: 'Offline Exam Session Started',
+          reason: 'Monitored under Strict Offline Audit (local visual evidence & sensor enforcement active)',
+          awaySeconds: 0,
+          timestamp: new Date().toISOString(),
+        };
+        setVisitedSites((prev) => [offlineNoticeLog, ...prev].slice(0, 40));
       }
 
       const sid = sessionIdRef.current;
@@ -1429,12 +1557,12 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
 
       if (!camOk && config.requireWebcam) {
         showLiveBanner(
-          'Camera access was not granted. Click "Enable" in the bottom-right proctor widget to start live face video.',
+          'Camera access is required before answering questions.',
           6500
         );
-      } else if (!scrOk && config.requireScreenShare && Boolean(navigator.mediaDevices?.getDisplayMedia)) {
+      } else if (!scrOk && config.requireScreenShare && supportsDisplayMedia) {
         showLiveBanner(
-          'Screen share was skipped. Click "Share" in the proctor widget to stream your screen.',
+          'Screen share is required before answering questions.',
           5500
         );
       }
@@ -1593,6 +1721,106 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
     };
   }, [phase, config.proctoringEnabled, config.liveStreamIntervalSec, pushLiveFrameNow]);
 
+  // Strict Offline Proctoring: Periodic local visual audit captures, mid-exam network drop logging, & sensor/display watchdog
+  useEffect(() => {
+    const prevOnline = wasOnlineRef.current;
+    wasOnlineRef.current = isOnline;
+    if (phase !== 'exam' || !config.proctoringEnabled) return;
+
+    if (prevOnline && !isOnline) {
+      const dropLog: VisitedSiteLog = {
+        id: generateSafeId('site'),
+        site: 'Network Connection Dropped Mid-Exam',
+        reason: 'Switched to Strict Offline Audit Mode',
+        awaySeconds: 0,
+        timestamp: new Date().toISOString(),
+      };
+      setVisitedSites((prev) => [dropLog, ...prev].slice(0, 40));
+      showLiveBanner(
+        'Connection lost — Strict Offline Proctoring Audit is active. Keep camera, screen share, and fullscreen enabled.',
+        6000
+      );
+    }
+  }, [isOnline, phase, config.proctoringEnabled, showLiveBanner]);
+
+  useEffect(() => {
+    if (phase !== 'exam' || !config.proctoringEnabled) return;
+
+    const offlineAuditTimer = !isOnline
+      ? setInterval(() => {
+          if (phaseRef.current !== 'exam') return;
+          uploadEvidenceSnapshot('face', 'Offline Audit Face Check');
+          uploadEvidenceSnapshot('screen', 'Offline Audit Screen Check');
+        }, 35_000)
+      : null;
+
+    const watchdogTimer = setInterval(() => {
+      if (phaseRef.current !== 'exam') return;
+
+      if (config.requireWebcam) {
+        const liveFace = faceStreamRef.current
+          ?.getVideoTracks()
+          .some((t) => t.readyState === 'live' && t.enabled);
+        if (!liveFace && faceReady) {
+          setFaceReady(false);
+          logProctorWarning('face_missing', 'Camera feed became inactive or disabled.', 'high');
+        }
+      }
+
+      if (config.requireScreenShare && supportsDisplayMedia) {
+        const liveScreen = screenStreamRef.current
+          ?.getVideoTracks()
+          .some((t) => t.readyState === 'live' && t.enabled);
+        if (!liveScreen && screenReady) {
+          setScreenReady(false);
+          logProctorWarning('screen_share_stopped', 'Screen display share ended.', 'high');
+        }
+      }
+
+      if (config.requireMicrophone) {
+        const liveMic = micStreamRef.current
+          ?.getAudioTracks()
+          .some((t) => t.readyState === 'live' && t.enabled);
+        if (!liveMic && micReady) {
+          setMicReady(false);
+          logProctorWarning('audio_speech', 'Microphone feed stopped during exam.', 'high');
+        }
+      }
+
+      if (config.detectMultipleMonitors) {
+        const ext = Boolean((window.screen as any)?.isExtended);
+        setIsExtendedDisplay(ext);
+        const now = Date.now();
+        if (ext && now - lastMultiMonitorWarnAtRef.current >= 25_000) {
+          lastMultiMonitorWarnAtRef.current = now;
+          logProctorWarning(
+            'window_blur',
+            'Multiple or extended displays detected during proctored exam.',
+            'high'
+          );
+        }
+      }
+    }, 2000);
+
+    return () => {
+      if (offlineAuditTimer) clearInterval(offlineAuditTimer);
+      clearInterval(watchdogTimer);
+    };
+  }, [
+    phase,
+    isOnline,
+    config.proctoringEnabled,
+    config.requireWebcam,
+    config.requireScreenShare,
+    config.requireMicrophone,
+    config.detectMultipleMonitors,
+    supportsDisplayMedia,
+    faceReady,
+    screenReady,
+    micReady,
+    logProctorWarning,
+  ]);
+
   // Real-time webcam face-in-frame presence detection (counts leaving camera frame as violation)
   useEffect(() => {
     if (phase !== 'exam' || !config.proctoringEnabled || !faceReady) {
@@ -1681,18 +1909,18 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
       const stdY = Math.sqrt(varianceY);
       const skinRatio = totalCenterPixels > 0 ? skinPixels / totalCenterPixels : 0;
 
-      // Covered/black/blank lens fails immediately; otherwise confirm face presence via FaceDetector or skin-tone coverage
       const cameraBlocked = meanY < 14 || stdY < 8;
       const present = !cameraBlocked && (faceDetected || (stdY >= 10 && skinRatio >= 0.025));
 
-      const warnAfterChecks = Math.max(3, Math.min(Number(config.maxFaceMissingSeconds) || 4, 30));
+      const configuredChecks = Math.max(2, Math.min(Number(config.maxFaceMissingSeconds) || 4, 30));
+      const warnAfterChecks = !isOnline ? Math.min(configuredChecks, 4) : configuredChecks;
 
       if (present) {
         consecutiveMissingChecksRef.current = 0;
         setFaceInFrame(true);
       } else {
         consecutiveMissingChecksRef.current += 1;
-        if (consecutiveMissingChecksRef.current >= 2) {
+        if (cameraBlocked || consecutiveMissingChecksRef.current >= 2) {
           setFaceInFrame(false);
         }
         if (consecutiveMissingChecksRef.current >= warnAfterChecks) {
@@ -1711,7 +1939,7 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
 
     const presenceTimer = setInterval(checkPresence, 1000);
     return () => clearInterval(presenceTimer);
-  }, [phase, config.proctoringEnabled, config.maxFaceMissingSeconds, faceReady, logProctorWarning]);
+  }, [phase, isOnline, config.proctoringEnabled, config.maxFaceMissingSeconds, faceReady, logProctorWarning]);
 
   // Browser proctoring event listeners (tab switch, blur/site visit, fullscreen exit, copy/paste, right-click, devtools)
   useEffect(() => {
@@ -1756,6 +1984,31 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
       }
     };
 
+    const onWindowFocus = () => {
+      if (blurStartedAtRef.current && config.detectTabSwitch) {
+        const awaySec = Math.max(1, Math.round((Date.now() - blurStartedAtRef.current) / 1000));
+        blurStartedAtRef.current = null;
+        if (config.logVisitedSitesAndUrls) {
+          const siteLog: VisitedSiteLog = {
+            id: generateSafeId('site'),
+            site: 'External Application / Side Window',
+            reason: 'Exam Window Focus Lost',
+            awaySeconds: awaySec,
+            timestamp: new Date().toISOString(),
+          };
+          const nextSites = [siteLog, ...visitedSitesRef.current].slice(0, 40);
+          setVisitedSites(nextSites);
+          if (liveSessionActiveRef.current) {
+            updateDoc(doc(db, 'liveSessions', sessionIdRef.current), {
+              visitedSites: nextSites,
+              lastHeartbeatAt: new Date().toISOString(),
+              updatedAt: serverTimestamp(),
+            }).catch(() => {});
+          }
+        }
+      }
+    };
+
     const onFullscreenChange = () => {
       const active = Boolean(document.fullscreenElement);
       setIsFullscreen(active);
@@ -1781,17 +2034,25 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
+      const upperKey = e.key.toUpperCase();
+      const lowerKey = e.key.toLowerCase();
       if (
         config.detectDevTools &&
-        (e.key === 'F12' || (e.ctrlKey && e.shiftKey && ['I', 'J', 'C'].includes(e.key.toUpperCase())))
+        (e.key === 'F12' ||
+          ((e.ctrlKey || e.metaKey) && e.shiftKey && ['I', 'J', 'C', 'K'].includes(upperKey)) ||
+          (e.metaKey && e.altKey && ['I', 'J', 'C', 'U'].includes(upperKey)) ||
+          ((e.ctrlKey || e.metaKey) && lowerKey === 'u'))
       ) {
         e.preventDefault();
-        logProctorWarning('devtools', 'Blocked developer tools shortcut.', 'high');
+        logProctorWarning('devtools', 'Blocked developer tools / inspect shortcut.', 'high');
+      }
+      if (e.key === 'PrintScreen' && (config.detectCopyPaste || config.lockBrowserKeyboardShortcuts)) {
+        e.preventDefault();
+        logProctorWarning('copy_paste', 'Blocked screen capture key during exam.', 'high');
       }
       if (
         config.lockBrowserKeyboardShortcuts &&
-        (e.ctrlKey || e.metaKey) &&
-        ['p', 's'].includes(e.key.toLowerCase())
+        (e.key === 'F5' || ((e.ctrlKey || e.metaKey) && ['p', 's', 'r'].includes(lowerKey)))
       ) {
         e.preventDefault();
       }
@@ -1799,8 +2060,10 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
 
     document.addEventListener('visibilitychange', onVisibilityChange);
     window.addEventListener('blur', onWindowBlur);
+    window.addEventListener('focus', onWindowFocus);
     document.addEventListener('fullscreenchange', onFullscreenChange);
     document.addEventListener('copy', onCopyPaste);
+    document.addEventListener('cut', onCopyPaste);
     document.addEventListener('paste', onCopyPaste);
     document.addEventListener('contextmenu', onContextMenu);
     window.addEventListener('keydown', onKeyDown);
@@ -1808,8 +2071,10 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
     return () => {
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('blur', onWindowBlur);
+      window.removeEventListener('focus', onWindowFocus);
       document.removeEventListener('fullscreenchange', onFullscreenChange);
       document.removeEventListener('copy', onCopyPaste);
+      document.removeEventListener('cut', onCopyPaste);
       document.removeEventListener('paste', onCopyPaste);
       document.removeEventListener('contextmenu', onContextMenu);
       window.removeEventListener('keydown', onKeyDown);
@@ -2040,7 +2305,9 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
           <div className="p-3 text-xs text-amber-800 bg-amber-50/95 border border-amber-200 rounded-xl flex items-start gap-2">
             <WifiOff className="w-4 h-4 shrink-0 mt-0.5" />
             <span>
-              Offline Mode — You can start and complete this assessment offline. Your score is shown right away and your submission will sync automatically when reconnected.
+              {config.proctoringEnabled
+                ? 'Offline Mode (Strict Proctoring Audit) — Camera, screen share, microphone, and fullscreen rules are strictly enforced before entry and throughout the exam. Evidence snapshots upload automatically when reconnected.'
+                : 'Offline Mode — You can start and complete this assessment offline. Your score is shown right away and your submission will sync automatically when reconnected.'}
             </span>
           </div>
         )}
@@ -2076,7 +2343,7 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
           {!isOnline && !allowOffline
             ? 'Internet Required to Start'
             : startingExam
-            ? 'Starting Exam...'
+            ? 'Verifying Proctoring & Starting...'
             : !isOnline && allowOffline
             ? `${config.customStartButtonLabel || 'Start'} (Offline Mode)`
             : config.customStartButtonLabel || 'Start'}
@@ -2103,7 +2370,7 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
         {config.proctoringEnabled && (
           <>
             <span aria-hidden="true">&middot;</span>
-            <span>Live Proctoring Enabled</span>
+            <span>{!isOnline ? 'Strict Offline Proctoring' : 'Live Proctoring Enabled'}</span>
           </>
         )}
       </div>
@@ -2113,10 +2380,10 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
       <div className="p-3.5 rounded-lg bg-amber-50 text-amber-900 border border-amber-200 text-xs space-y-1">
         <div className="font-semibold flex items-center gap-1.5">
           <ShieldAlert className="w-4 h-4 shrink-0" />
-          Live Proctoring Active
+          {!isOnline ? 'Strict Offline Proctoring Active' : 'Strict Proctoring Active'}
         </div>
         <p>
-          Camera, screen display, spoken audio, and tab activity are monitored live by the quiz creator. Limit: {config.maxProctorWarnings} warnings.
+          Camera, screen display, microphone, fullscreen mode, and window activity are strictly enforced. Any sensor interruption immediately pauses question access and captures evidence. Limit: {config.maxProctorWarnings} warnings.
         </p>
       </div>
     );
@@ -2258,6 +2525,28 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
     const isLowTime =
       config.enableTimer && totalSecondsLeft <= (config.showCountdownWarningAtSec || 120);
 
+    const missingCam = config.proctoringEnabled && config.requireWebcam && !faceReady;
+    const missingScreen =
+      config.proctoringEnabled && config.requireScreenShare && supportsDisplayMedia && !screenReady;
+    const missingMic = config.proctoringEnabled && config.requireMicrophone && !micReady;
+    const missingFullscreen =
+      config.proctoringEnabled && config.detectFullscreenExit && !isFullscreen;
+    const multiMonitorViolation =
+      config.proctoringEnabled && config.detectMultipleMonitors && isExtendedDisplay;
+    const faceMissingViolation =
+      config.proctoringEnabled && config.requireWebcam && faceReady && !faceInFrame;
+
+    const proctorBlockReasons: string[] = [];
+    if (missingCam) proctorBlockReasons.push('Webcam feed is required and currently disconnected.');
+    if (missingScreen) proctorBlockReasons.push('Screen sharing is required and was stopped.');
+    if (missingMic) proctorBlockReasons.push('Microphone monitoring is required and disconnected.');
+    if (missingFullscreen) proctorBlockReasons.push('Fullscreen mode is required while answering.');
+    if (multiMonitorViolation) proctorBlockReasons.push('Secondary/extended monitor detected — disconnect extra displays.');
+    if (faceMissingViolation) proctorBlockReasons.push('Face is missing from the camera frame or camera lens is obscured.');
+
+    const isStrictProctorPaused =
+      !examLockedMessage && config.proctoringEnabled && proctorBlockReasons.length > 0;
+
     return (
       <div
         style={{
@@ -2292,9 +2581,13 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
             <div className="flex flex-wrap items-center gap-2 sm:gap-3 ml-auto">
               {config.proctoringEnabled && (
                 <div className="flex items-center gap-1.5 text-[11px] sm:text-xs">
-                  <span className="hidden sm:inline-flex items-center gap-1 font-medium text-emerald-700">
+                  <span
+                    className={`hidden sm:inline-flex items-center gap-1 font-medium ${
+                      !isOnline ? 'text-amber-600' : 'text-emerald-700'
+                    }`}
+                  >
                     <Eye className="w-3.5 h-3.5" />
-                    Proctored
+                    {!isOnline ? 'Strict Offline Audit' : 'Proctored'}
                   </span>
                   <span className="hidden sm:inline" aria-hidden="true">&middot;</span>
                   <span
@@ -2347,7 +2640,7 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
 
               <button
                 type="button"
-                disabled={submitting || (!isOnline && !allowOffline)}
+                disabled={submitting || (!isOnline && !allowOffline) || isStrictProctorPaused}
                 onClick={triggerSubmitFlow}
                 style={{ backgroundColor: config.primaryAccentColor }}
                 className="inline-flex items-center gap-1.5 px-3 sm:px-4 min-h-[38px] py-1.5 text-xs font-semibold text-white rounded-lg hover:opacity-95 whitespace-nowrap shrink-0 disabled:opacity-50"
@@ -2412,14 +2705,16 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
           <div className="bg-amber-500/95 text-slate-950 px-4 py-1.5 text-xs font-medium text-center flex items-center justify-center gap-2">
             <WifiOff className="w-3.5 h-3.5 shrink-0" />
             <span>
-              Offline Mode — Answers are saved locally. Submit anytime and your attempt will sync automatically once back online.
+              {config.proctoringEnabled
+                ? 'Offline Strict Proctoring Active — Sensors, fullscreen guards, and local visual evidence capture remain active and sync automatically upon reconnection.'
+                : 'Offline Mode — Answers are saved locally. Submit anytime and your attempt will sync automatically once back online.'}
             </span>
           </div>
         )}
 
-        {/* Offscreen-Decoded Screen Capture Video + Compact Self-View Proctor Feed */}
+        {/* Offscreen-Decoded Screen Capture Video + Compact Self-View Proctor Feed (z-50 so visible during strict pause overlay) */}
         {config.proctoringEnabled && (
-          <div className="fixed bottom-3 right-3 sm:bottom-4 sm:right-4 z-40 flex items-end gap-2">
+          <div className="fixed bottom-3 right-3 sm:bottom-4 sm:right-4 z-50 flex items-end gap-2">
             <video
               ref={screenVideoRef}
               autoPlay
@@ -2489,13 +2784,16 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
         )}
 
         {/* Main Exam Layout (Clean Single-Column Flow without Grid Boxes) */}
-        <main className="flex-1 max-w-3xl w-full mx-auto px-3.5 sm:px-6 py-5 sm:py-8 pb-32 sm:pb-12">
+        <main className={`flex-1 max-w-3xl w-full mx-auto px-3.5 sm:px-6 py-5 sm:py-8 pb-32 sm:pb-12 transition-all ${
+          isStrictProctorPaused ? 'blur-sm pointer-events-none select-none opacity-40' : ''
+        }`}>
           <div className="space-y-5 sm:space-y-6">
             {currentPageQuestions.map((q) => {
               const globalIdx = activeQuestions.findIndex((item) => item.id === q.id);
               const inlineGrade = checkedInline[q.id];
               const isLocked =
                 Boolean(examLockedMessage) ||
+                isStrictProctorPaused ||
                 (Boolean(inlineGrade) && config.lockAnswerAfterInlineCheck);
               const isFlagged = flaggedIds.has(q.id);
 
@@ -2667,7 +2965,7 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
             <div className="flex items-center justify-between gap-2 pt-2">
               <button
                 type="button"
-                disabled={currentPage === 0 || !config.allowBackNavigation}
+                disabled={currentPage === 0 || !config.allowBackNavigation || isStrictProctorPaused || Boolean(examLockedMessage)}
                 onClick={() => setCurrentPage((p) => Math.max(0, p - 1))}
                 className="inline-flex items-center gap-1.5 px-3.5 sm:px-4 min-h-[42px] py-2 text-xs font-medium border border-slate-300/80 rounded-lg disabled:opacity-40"
               >
@@ -2682,9 +2980,10 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
               {currentPage < pages.length - 1 ? (
                 <button
                   type="button"
+                  disabled={isStrictProctorPaused || Boolean(examLockedMessage)}
                   onClick={handleNextPage}
                   style={{ backgroundColor: config.primaryAccentColor }}
-                  className="inline-flex items-center gap-1.5 px-4 min-h-[42px] py-2 text-xs font-semibold text-white rounded-lg"
+                  className="inline-flex items-center gap-1.5 px-4 min-h-[42px] py-2 text-xs font-semibold text-white rounded-lg disabled:opacity-40"
                 >
                   Next
                   <ArrowRight className="w-4 h-4" />
@@ -2692,7 +2991,7 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
               ) : (
                 <button
                   type="button"
-                  disabled={submitting || (!isOnline && !allowOffline)}
+                  disabled={submitting || (!isOnline && !allowOffline) || isStrictProctorPaused}
                   onClick={triggerSubmitFlow}
                   style={{ backgroundColor: config.primaryAccentColor }}
                   className="inline-flex items-center gap-1.5 px-4 sm:px-5 min-h-[42px] py-2 text-xs font-semibold text-white rounded-lg disabled:opacity-50"
@@ -2710,6 +3009,93 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
             </div>
           </div>
         </main>
+
+        {/* STRICT PROCTORING ENFORCEMENT OVERLAY (BLOCKS QUESTIONS UNTIL SENSORS & FULLSCREEN ARE RESTORED) */}
+        {isStrictProctorPaused && (
+          <div className="fixed inset-0 z-40 bg-slate-950/75 backdrop-blur-md flex items-center justify-center p-4">
+            <div className="fq-frost text-slate-900 dark:text-white border border-red-400/50 rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl">
+              <div className="flex items-start gap-3">
+                <div className="p-2.5 rounded-xl bg-red-500/15 text-red-600 dark:text-red-400 shrink-0">
+                  <ShieldAlert className="w-6 h-6" />
+                </div>
+                <div className="space-y-1">
+                  <h3 className="text-base font-semibold">
+                    {!isOnline ? 'Strict Offline Proctoring Paused Exam' : 'Strict Proctoring Paused Exam'}
+                  </h3>
+                  <p className="text-xs text-slate-600 dark:text-slate-300">
+                    Questions are locked and your exam clock remains active until all required proctoring checks are restored:
+                  </p>
+                </div>
+              </div>
+
+              <ul className="space-y-1.5 text-xs text-red-700 dark:text-red-300 bg-red-500/10 border border-red-400/30 rounded-xl p-3">
+                {proctorBlockReasons.map((reason, idx) => (
+                  <li key={idx} className="flex items-start gap-2">
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                    <span>{reason}</span>
+                  </li>
+                ))}
+              </ul>
+
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                {missingCam && (
+                  <button
+                    type="button"
+                    onClick={() => void startWebcamProctoring()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-sky-600 hover:bg-sky-700 rounded-xl"
+                  >
+                    <Camera className="w-3.5 h-3.5" />
+                    Enable Camera
+                  </button>
+                )}
+                {missingScreen && (
+                  <button
+                    type="button"
+                    onClick={() => void startScreenProctoring()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-sky-600 hover:bg-sky-700 rounded-xl"
+                  >
+                    <Monitor className="w-3.5 h-3.5" />
+                    Share Screen
+                  </button>
+                )}
+                {missingMic && (
+                  <button
+                    type="button"
+                    onClick={() => void startMicProctoring()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-sky-600 hover:bg-sky-700 rounded-xl"
+                  >
+                    <Mic className="w-3.5 h-3.5" />
+                    Enable Mic
+                  </button>
+                )}
+                {missingFullscreen && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      document.documentElement
+                        .requestFullscreen?.()
+                        .then(() => {
+                          enteredFullscreenRef.current = true;
+                          setIsFullscreen(true);
+                        })
+                        .catch(() => {});
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 rounded-xl"
+                  >
+                    <Maximize2 className="w-3.5 h-3.5" />
+                    Enter Fullscreen
+                  </button>
+                )}
+                {!missingCam && !missingScreen && !missingMic && !missingFullscreen && faceMissingViolation && (
+                  <div className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-300">
+                    <ShieldCheck className="w-4 h-4" />
+                    Center your face clearly in the bottom-right webcam preview to resume.
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* CROSSCHECKING BEFORE SUBMISSION MODAL */}
         {showCrosscheckModal && (
@@ -3232,35 +3618,52 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
           )}
 
           {savedOfflinePending && (
-            <div className="p-3.5 rounded-xl border border-amber-300 bg-amber-50 text-amber-900 text-xs flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-start gap-2">
-                <WifiOff className="w-4 h-4 shrink-0 mt-0.5" />
-                <span>
-                  <strong>Saved Offline on This Device:</strong> Your score is finalized locally and your responses are queued to upload automatically once internet returns.
-                </span>
-              </div>
-              {isOnline && (
-                <button
-                  type="button"
-                  disabled={syncingPendingNow}
-                  onClick={async () => {
-                    setSyncingPendingNow(true);
-                    try {
-                      await flushPendingSubmissions((syncedSub) => {
-                        if (syncedSub.id === finalSubmission.id) {
-                          setSavedOfflinePending(false);
-                          void onSubmitted?.(syncedSub);
+            <div className="p-3.5 rounded-xl border border-amber-300 bg-amber-50 text-amber-900 text-xs space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-start gap-2">
+                  <WifiOff className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>
+                    <strong>Saved Offline on This Device:</strong> Your score is finalized locally and your responses are queued to upload automatically once internet returns.
+                  </span>
+                </div>
+                {isOnline && (
+                  <button
+                    type="button"
+                    disabled={syncingPendingNow}
+                    onClick={async () => {
+                      setSyncingPendingNow(true);
+                      setSyncErrorMessage(null);
+                      try {
+                        const onlineNow = await checkActiveInternet();
+                        if (!onlineNow) {
+                          setSyncErrorMessage('Still offline — please verify your internet connection.');
+                          return;
                         }
-                      });
-                    } finally {
-                      setSyncingPendingNow(false);
-                    }
-                  }}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 font-semibold text-white bg-amber-700 hover:bg-amber-800 rounded-lg disabled:opacity-50"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${syncingPendingNow ? 'animate-spin' : ''}`} />
-                  {syncingPendingNow ? 'Syncing...' : 'Sync Now'}
-                </button>
+                        const res = await flushPendingSubmissions((syncedSub) => {
+                          if (syncedSub.id === finalSubmission.id) {
+                            setSavedOfflinePending(false);
+                            setSyncErrorMessage(null);
+                            void onSubmitted?.(syncedSub);
+                          }
+                        });
+                        if (res.firstError) {
+                          setSyncErrorMessage(res.firstError);
+                        }
+                      } finally {
+                        setSyncingPendingNow(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 font-semibold text-white bg-amber-700 hover:bg-amber-800 rounded-lg disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${syncingPendingNow ? 'animate-spin' : ''}`} />
+                    {syncingPendingNow ? 'Syncing...' : 'Sync Now'}
+                  </button>
+                )}
+              </div>
+              {syncErrorMessage && (
+                <div className="text-[11px] text-red-700 font-medium">
+                  Sync error: {syncErrorMessage}
+                </div>
               )}
             </div>
           )}
