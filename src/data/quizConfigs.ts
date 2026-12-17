@@ -611,13 +611,13 @@ export const QUIZ_CONFIG_SECTIONS: ConfigSectionSpec[] = [
       {
         key: 'aiGradingModel',
         label: 'Frost AI Grading Model',
-        description: 'Choose which Frost AI model grades open-ended answers.',
+        description: 'Choose which Frost AI model grades open-ended answers. Sub Zero 0.5 takes over automatically when offline.',
         type: 'select',
         options: [
           { value: 'frost-1.5', label: 'Frost 1.5 (Recommended)' },
           { value: 'cool-2.0', label: 'Cool 2.0 (Advanced Reasoning)' },
           { value: 'glace-1.0', label: 'Glace 1.0' },
-          { value: 'sub-zero-0.5', label: 'Sub Zero 0.5' },
+          { value: 'sub-zero-0.5', label: 'Sub Zero 0.5 (First Offline AI)' },
         ],
       },
       { key: 'requireCreatorApprovalToRelease', label: 'Hold Scores Until Creator Releases', description: 'Hide numeric score until the creator reviews and marks it.', type: 'toggle' },

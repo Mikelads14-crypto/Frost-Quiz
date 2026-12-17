@@ -5,6 +5,17 @@ import {
   getModelQuotaForPlan,
   normalizeUserPlan,
 } from '../../src/data/frostPlans';
+import {
+  ANTI_GLACE_MODEL,
+  ANTI_GLACE_RESPONSE_SCHEMA,
+  ANTI_GLACE_SYSTEM_INSTRUCTION,
+  buildAntiGlaceInput,
+  buildTooShortResult,
+  countWords,
+  extractPlainAnswerText,
+  isAntiGlaceModelId,
+  sanitizeAntiGlacePayload,
+} from '../../src/utils/antiGlace';
 import type { FrostModelId, UserPlan } from '../../src/types';
 
 interface NetlifyEvent {
@@ -173,7 +184,23 @@ const FROST_MODELS = FROST_MODEL_DEFINITIONS;
 
 const imageUsageCounter = new Map<string, { date: string; count: number }>();
 const requestUsageCounter = new Map<string, { date: string; count: number }>();
+const antiGlaceRateMap = new Map<string, { windowStart: number; count: number }>();
 let rasterUnavailableUntil = 0;
+
+function checkAntiGlaceRateLimit(uid: string): boolean {
+  const now = Date.now();
+  const windowMs = 60_000;
+  const maxPerMinute = 30;
+  if (antiGlaceRateMap.size > 1000) antiGlaceRateMap.clear();
+  const rec = antiGlaceRateMap.get(uid);
+  if (!rec || now - rec.windowStart > windowMs) {
+    antiGlaceRateMap.set(uid, { windowStart: now, count: 1 });
+    return true;
+  }
+  if (rec.count >= maxPerMinute) return false;
+  rec.count += 1;
+  return true;
+}
 
 function getDailyImageUsage(userKey: string, modelId: string): number {
   const today = new Date().toISOString().slice(0, 10);
@@ -531,6 +558,10 @@ export async function handler(event: NetlifyEvent): Promise<NetlifyResponse> {
         userId = 'guest',
       } = body;
 
+      if (isAntiGlaceModelId(modelId)) {
+        return json(400, { error: 'Anti-Glace is a grading-only AI detector and cannot be used in chat.' });
+      }
+
       const resolvedModelId = (modelId in FROST_MODELS ? modelId : 'cool-2.0') as FrostModelId;
       const effectiveUserId = identity?.uid || userId;
       const modelSpec = FROST_MODELS[resolvedModelId];
@@ -771,6 +802,10 @@ Requirements:
         userId = 'guest',
       } = body;
 
+      if (isAntiGlaceModelId(modelId)) {
+        return json(400, { error: 'Anti-Glace is a grading-only AI detector and cannot be used for quiz generation.' });
+      }
+
       const resolvedModelId = (modelId in FROST_MODELS ? modelId : 'cool-2.0') as FrostModelId;
       const effectiveUserId = identity?.uid || userId;
       const modelSpec = FROST_MODELS[resolvedModelId];
@@ -979,6 +1014,10 @@ Rules for each question object:
         strictness = 'balanced',
       } = body;
 
+      if (isAntiGlaceModelId(modelId)) {
+        return json(400, { error: 'Anti-Glace is strictly for AI detection on long answers. Use a Frost grading model for scoring.' });
+      }
+
       const safeModelId = (modelId in FROST_MODELS ? modelId : 'frost-1.5') as keyof typeof FROST_MODELS;
       const modelSpec = FROST_MODELS[safeModelId];
       const ai = await getAiClient(authHeader);
@@ -1019,6 +1058,99 @@ Return JSON with: earnedPoints (number between 0 and ${maxPoints}), feedback (co
       const msg = err?.message || 'Frost AI grading failed.';
       const status = msg.includes('GEMINI_API_KEY') || msg.includes('not yet configured') ? 503 : 500;
       return json(status, { error: msg });
+    }
+  }
+
+  // 5b. Anti-Glace: Grading-Only AI Detector for Long Answers
+  if (method === 'POST' && route === '/frost/anti-glace') {
+    const reqOrigin = event.headers?.origin || event.headers?.Origin || '';
+    const reqHost = event.headers?.['x-forwarded-host'] || event.headers?.host || event.headers?.Host || '';
+    const scopedHeaders: Record<string, string> = { 'Content-Type': 'application/json', Vary: 'Origin' };
+    if (reqOrigin && reqHost) {
+      try {
+        if (new URL(reqOrigin).host === reqHost) {
+          scopedHeaders['Access-Control-Allow-Origin'] = reqOrigin;
+        }
+      } catch {}
+    }
+    const respond = (statusCode: number, payload: unknown): NetlifyResponse => ({
+      statusCode,
+      headers: scopedHeaders,
+      body: JSON.stringify(payload),
+    });
+
+    try {
+      const identity = await resolveCallerIdentity(event.headers);
+      if (!identity) {
+        return respond(401, { error: 'Sign in as a grader to run Anti-Glace AI detection.' });
+      }
+      if (!checkAntiGlaceRateLimit(identity.uid)) {
+        return respond(429, { error: 'Too many Anti-Glace scans in one minute. Please wait briefly and try again.' });
+      }
+
+      const body = parseJsonBody(event);
+      const { answerText, questionPrompt = '' } = body;
+      if (typeof answerText !== 'string') {
+        return respond(400, { error: 'answerText must be a string.' });
+      }
+      if (questionPrompt !== undefined && typeof questionPrompt !== 'string') {
+        return respond(400, { error: 'questionPrompt must be a string.' });
+      }
+
+      const cleanAnswer = extractPlainAnswerText(answerText).slice(0, ANTI_GLACE_MODEL.maxAnswerChars);
+      const cleanPrompt = extractPlainAnswerText(questionPrompt || '').slice(0, ANTI_GLACE_MODEL.maxPromptChars);
+      const wordCount = countWords(cleanAnswer);
+
+      if (wordCount < ANTI_GLACE_MODEL.minWords) {
+        return respond(200, buildTooShortResult(wordCount));
+      }
+
+      const ai = await getAiClient(authHeader);
+      const input = buildAntiGlaceInput(cleanAnswer, cleanPrompt);
+
+      const runInteraction = () =>
+        ai.interactions.create({
+          model: ANTI_GLACE_MODEL.geminiModel,
+          input,
+          system_instruction: ANTI_GLACE_SYSTEM_INSTRUCTION,
+          generation_config: { thinking_level: 'low' },
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: ANTI_GLACE_RESPONSE_SCHEMA as unknown as Record<string, unknown>,
+          },
+          store: false,
+        });
+
+      let interaction: any;
+      try {
+        interaction = await runInteraction();
+      } catch (firstErr: any) {
+        const msg = String(firstErr?.message || firstErr || '');
+        if (/503|429|UNAVAILABLE|RESOURCE_EXHAUSTED|ECONNRESET|ETIMEDOUT/i.test(msg)) {
+          await new Promise((r) => setTimeout(r, 700));
+          interaction = await runInteraction();
+        } else {
+          throw firstErr;
+        }
+      }
+
+      const rawText = typeof interaction?.output_text === 'string' ? interaction.output_text.trim() : '';
+      if (!rawText) {
+        return respond(502, { error: 'Anti-Glace returned an empty response. Please try again.' });
+      }
+
+      const parsed = parseJsonSafe(rawText);
+      return respond(200, sanitizeAntiGlacePayload(parsed, wordCount));
+    } catch (err: any) {
+      const msg = String(err?.message || 'Anti-Glace detection failed.');
+      if (/GEMINI_API_KEY|not yet configured/i.test(msg)) {
+        return respond(503, { error: 'AI service is not configured on the server.' });
+      }
+      if (/429|RESOURCE_EXHAUSTED/i.test(msg)) {
+        return respond(429, { error: 'AI service is temporarily busy. Please try again shortly.' });
+      }
+      return respond(500, { error: 'Anti-Glace detection failed. Please try again.' });
     }
   }
 

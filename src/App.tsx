@@ -88,6 +88,7 @@ import {
   Wifi,
   WifiOff,
   RefreshCw,
+  ArrowLeft,
 } from 'lucide-react';
 
 const ADMIN_EMAIL = 'mikelads14@gmail.com';
@@ -332,6 +333,11 @@ function FrostQuizApp() {
     return normalizeAppStyle(localStorage.getItem(APP_STYLE_STORAGE_KEY));
   });
   const [mobileStyleMenuOpen, setMobileStyleMenuOpen] = useState(false);
+  const [offlineAiOpen, setOfflineAiOpen] = useState(false);
+  const [offlineGuestThreads, setOfflineGuestThreads] = useState<FrostChatThread[]>(() =>
+    readLocalJson<FrostChatThread[]>('fq_offline_guest_chats_v1', [])
+  );
+  const [activeOfflineGuestThreadId, setActiveOfflineGuestThreadId] = useState<string | null>(null);
 
   // Workspace Data
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('dashboard');
@@ -1883,6 +1889,97 @@ function FrostQuizApp() {
   }
 
   if (!user) {
+    if (offlineAiOpen) {
+      return (
+        <>
+          <AmbientThemeBackdrop styleId={appStyle} />
+          <div className="relative z-10 min-h-screen flex flex-col">
+            <header className="h-14 sm:h-16 px-3.5 sm:px-6 fq-frost-bar fq-festive-ribbon border-b border-slate-200/70 dark:border-slate-800/80 flex items-center justify-between gap-3 sticky top-0 z-20">
+              <div className="flex items-center gap-3 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => setOfflineAiOpen(false)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[40px] text-xs font-medium text-slate-700 dark:text-slate-200 fq-frost-soft rounded-xl hover:opacity-90 transition-opacity whitespace-nowrap shrink-0"
+                >
+                  <ArrowLeft className="w-4 h-4" />
+                  <span>{isOnline ? 'Sign In' : 'Back to Sign In'}</span>
+                </button>
+                <div className="hidden sm:flex items-center">
+                  <FrostLogo size="xs" />
+                </div>
+              </div>
+              <span className="text-xs font-medium text-emerald-700 dark:text-emerald-300 truncate">
+                {isOnline ? 'Sub Zero 0.5 · Sign in for cloud models' : 'Sub Zero 0.5 · Local Offline Mode'}
+              </span>
+            </header>
+
+            {toast && (
+              <div className="fixed bottom-5 right-4 left-4 sm:left-auto sm:max-w-sm z-50 px-4 py-2.5 text-xs font-medium text-white bg-slate-900/95 dark:bg-sky-600/95 backdrop-blur-md border border-white/15 rounded-xl shadow-xl">
+                {toast}
+              </div>
+            )}
+
+            <main className="flex-1 max-w-6xl w-full mx-auto p-3.5 sm:p-6">
+              <FrostAIView
+                userId="offline_guest"
+                offlineOnly
+                threads={offlineGuestThreads}
+                activeThreadId={activeOfflineGuestThreadId}
+                onSelectThread={setActiveOfflineGuestThreadId}
+                onCreateThread={async (): Promise<FrostChatThread> => {
+                  const now = new Date().toISOString();
+                  const thread: FrostChatThread = {
+                    id: generateSafeId('offline_chat'),
+                    userId: 'offline_guest',
+                    userEmail: '',
+                    userDisplayName: 'Offline Guest',
+                    title: 'New Sub Zero 0.5 Conversation',
+                    modelId: 'sub-zero-0.5',
+                    messages: [],
+                    createdAt: now,
+                    updatedAt: now,
+                  };
+                  setOfflineGuestThreads((prev) => {
+                    const next = [thread, ...prev];
+                    writeLocalJson('fq_offline_guest_chats_v1', next);
+                    return next;
+                  });
+                  setActiveOfflineGuestThreadId(thread.id);
+                  return thread;
+                }}
+                onSaveThread={async (thread: FrostChatThread) => {
+                  const saved: FrostChatThread = {
+                    ...thread,
+                    title: (thread.title || '').trim().slice(0, 200) || 'Sub Zero 0.5 Conversation',
+                    updatedAt: new Date().toISOString(),
+                  };
+                  setOfflineGuestThreads((prev) => {
+                    const next = prev.some((t) => t.id === saved.id)
+                      ? prev.map((t) => (t.id === saved.id ? saved : t))
+                      : [saved, ...prev];
+                    writeLocalJson('fq_offline_guest_chats_v1', next);
+                    return next;
+                  });
+                }}
+                onDeleteThread={async (id: string) => {
+                  setOfflineGuestThreads((prev) => {
+                    const next = prev.filter((t) => t.id !== id);
+                    writeLocalJson('fq_offline_guest_chats_v1', next);
+                    return next;
+                  });
+                  setActiveOfflineGuestThreadId((cur) => (cur === id ? null : cur));
+                }}
+                onImportQuestionsToQuiz={() =>
+                  showToast('Sign in once back online to save generated quizzes to your workspace.')
+                }
+                hasActiveQuiz={false}
+              />
+            </main>
+          </div>
+        </>
+      );
+    }
+
     return (
       <>
         <AmbientThemeBackdrop styleId={appStyle} />
@@ -1892,6 +1989,7 @@ function FrostQuizApp() {
           appStyle={appStyle}
           onChangeAppStyle={setAppStyle}
           onOpenOfflineQuiz={(quiz) => setPreviewExamQuiz(quiz)}
+          onOpenOfflineAi={() => setOfflineAiOpen(true)}
         />
       </>
     );

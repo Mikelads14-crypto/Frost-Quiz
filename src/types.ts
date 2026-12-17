@@ -368,6 +368,19 @@ export interface EvidenceSnapshotRef {
   timestamp: string;
 }
 
+export type AiDetectionVerdict = 'likely_human' | 'mixed_uncertain' | 'likely_ai' | 'too_short';
+
+export interface AiDetectionResult {
+  model: 'anti-glace';
+  aiLikelihood: number; // 0-100
+  verdict: AiDetectionVerdict;
+  confidence: 'low' | 'medium' | 'high';
+  summary: string;
+  signals: string[];
+  wordCount: number;
+  checkedAt: string;
+}
+
 export interface QuestionGrade {
   earnedPoints: number;
   maxPoints: number;
@@ -376,6 +389,7 @@ export interface QuestionGrade {
   gradedBy: 'auto' | 'manual' | 'ai';
   feedback?: string;
   needsManualReview?: boolean;
+  aiDetection?: AiDetectionResult;
 }
 
 export interface SubmissionDocument {

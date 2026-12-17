@@ -62,13 +62,13 @@ export const FROST_MODEL_DEFINITIONS: Record<FrostModelId, FrostModelDefinition>
   'sub-zero-0.5': {
     id: 'sub-zero-0.5',
     name: 'Sub Zero 0.5',
-    tagline: 'Ultra-Fast Lightweight Model · Works Offline',
-    summary: 'Instant answers, offline math & study solutions, rapid quiz builder',
-    badge: 'Works Offline & Online',
+    tagline: 'First Offline Frost AI · Instant Local Engine',
+    summary: 'Our first offline AI — instant answers, math equations, diagrams & quiz builder without internet',
+    badge: 'First Offline AI',
     geminiModel: 'gemini-3.5-flash-lite',
     canGenerateImages: true,
     systemPersona:
-      'You are Frost AI running on the Sub Zero 0.5 lightweight model. You specialize in ultra-fast daily tasks, quick answers, summaries, rapid question extraction, and fast diagram/image creation.' +
+      'You are Frost AI running on Sub Zero 0.5 — the first offline-capable Frost AI model. You specialize in ultra-fast daily tasks, quick answers, summaries, rapid question extraction, and fast diagram/image creation, both online and locally offline.' +
       FORMATTING_AND_EQUATION_RULES,
   },
 };

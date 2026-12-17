@@ -178,6 +178,105 @@ export function generateSubZeroOfflineSvg(prompt: string): string {
   </svg>`;
 }
 
+function evaluateSafeArithmetic(rawExpr: string): number | null {
+  const normalized = rawExpr
+    .replace(/([\d)])\s*[xX]\s*([\d(])/g, '$1*$2')
+    .replace(/×/g, '*')
+    .replace(/÷/g, '/')
+    .replace(/−/g, '-')
+    .replace(/\s+/g, '');
+  if (!normalized || normalized.length > 80) return null;
+  if (!/^[0-9+\-*/^().sqrt]+$/i.test(normalized)) return null;
+
+  let pos = 0;
+  const peek = () => normalized[pos] || '';
+
+  const parseExpression = (): number => {
+    let left = parseTerm();
+    while (peek() === '+' || peek() === '-') {
+      const op = normalized[pos++];
+      const right = parseTerm();
+      left = op === '+' ? left + right : left - right;
+    }
+    return left;
+  };
+
+  const parseTerm = (): number => {
+    let left = parsePower();
+    while (peek() === '*' || peek() === '/') {
+      const op = normalized[pos++];
+      const right = parsePower();
+      if (op === '/') {
+        if (right === 0) return NaN;
+        left /= right;
+      } else {
+        left *= right;
+      }
+    }
+    return left;
+  };
+
+  const parsePower = (): number => {
+    const base = parseUnary();
+    if (peek() === '^') {
+      pos++;
+      const exp = parsePower();
+      return Math.pow(base, exp);
+    }
+    return base;
+  };
+
+  const parseUnary = (): number => {
+    if (peek() === '+') {
+      pos++;
+      return parseUnary();
+    }
+    if (peek() === '-') {
+      pos++;
+      return -parseUnary();
+    }
+    return parsePrimary();
+  };
+
+  const parsePrimary = (): number => {
+    if (normalized.slice(pos, pos + 4).toLowerCase() === 'sqrt') {
+      pos += 4;
+      if (peek() !== '(') return NaN;
+      pos++;
+      const inner = parseExpression();
+      if (peek() !== ')') return NaN;
+      pos++;
+      return inner < 0 ? NaN : Math.sqrt(inner);
+    }
+    if (peek() === '(') {
+      pos++;
+      const val = parseExpression();
+      if (peek() !== ')') return NaN;
+      pos++;
+      return val;
+    }
+    const start = pos;
+    let seenDot = false;
+    while (pos < normalized.length) {
+      const ch = normalized[pos];
+      if (ch >= '0' && ch <= '9') {
+        pos++;
+      } else if (ch === '.' && !seenDot) {
+        seenDot = true;
+        pos++;
+      } else {
+        break;
+      }
+    }
+    if (start === pos) return NaN;
+    return parseFloat(normalized.slice(start, pos));
+  };
+
+  const result = parseExpression();
+  if (pos !== normalized.length || !Number.isFinite(result)) return null;
+  return result;
+}
+
 /**
  * Solves math equations, science questions, and daily tasks completely offline
  */
@@ -189,6 +288,17 @@ export async function generateSubZeroOfflineChat(
   const p = prompt.trim();
   const lower = p.toLowerCase();
 
+  // 0. Greeting or Identity Inquiry
+  if (
+    /^(hi|hello|hey|good\s*(morning|afternoon|evening)|yo|sup)[!.,\s]*$/i.test(p) ||
+    /\b(who are you|what are you|what can you do|are you offline|first offline)\b/i.test(lower)
+  ) {
+    return {
+      text: `### Sub Zero 0.5 — First Offline Frost AI\n\nI am **Sub Zero 0.5**, the first offline-ready AI model in FrostQuiz. I run directly inside your browser so you can keep working even with no internet connection.\n\n#### What I can do offline:\n- **Solve equations & math:** Quadratic equations, linear equations, percentages, and arithmetic expressions (for example, \`3x^2 - 12x + 9 = 0\` or \`(48 + 12) / 5\`).\n- **Science & study help:** Chemical equation balancing, photosynthesis, Newton's laws, and 7-day study schedules.\n- **Vector diagrams:** Toggle **Image** or ask me to illustrate topics like the water cycle or Bohr atomic model.\n- **Offline Quiz Creator:** Switch to **Quiz Creator** to turn any pasted notes or topic into structured quiz questions.\n\n*Generated locally via Sub Zero 0.5 (First Offline AI).*`,
+      isOffline: true,
+    };
+  }
+
   // If user requests an image/diagram offline:
   if (
     wantImage ||
@@ -199,10 +309,47 @@ export async function generateSubZeroOfflineChat(
     const svgMarkup = generateSubZeroOfflineSvg(p);
     const b64 = btoa(unescape(encodeURIComponent(svgMarkup)));
     return {
-      text: `### Sub Zero 0.5 — Offline Vector Illustration\n\nI have generated a clean, vector SVG illustration for **"${p}"** directly inside your browser.\n\nYou can preview it below or click **Download Artwork** to save the vector file.\n\n*⚡ Generated locally via Sub Zero 0.5 Offline Engine.*`,
+      text: `### Sub Zero 0.5 — Offline Vector Illustration\n\nI have generated a clean, vector SVG illustration for **"${p}"** directly inside your browser.\n\nYou can preview it below or click **Download Artwork** to save the vector file.\n\n*Generated locally via Sub Zero 0.5 (First Offline AI).*`,
       generatedImage: `data:image/svg+xml;base64,${b64}`,
       isOffline: true,
     };
+  }
+
+  // 0b. Percentage calculation: "what is 15% of 240"
+  const pctMatch = p.match(/(\d+(?:\.\d+)?)\s*%\s*of\s*(\d+(?:\.\d+)?)/i);
+  if (pctMatch) {
+    const rate = parseFloat(pctMatch[1]);
+    const base = parseFloat(pctMatch[2]);
+    if (Number.isFinite(rate) && Number.isFinite(base)) {
+      const value = Number(((rate / 100) * base).toFixed(6));
+      return {
+        text: `### Percentage Calculation (Sub Zero 0.5)\n\n$$${rate}\\% \\text{ of } ${base} = \\frac{${rate}}{100} \\times ${base} = ${value}$$\n\n**Answer:** $${value}$\n\n*Generated locally via Sub Zero 0.5 (First Offline AI).*`,
+        isOffline: true,
+      };
+    }
+  }
+
+  // 0c. Direct arithmetic evaluation (no algebra variable 'x' beside equals)
+  if (!/x\s*[\^²2]|\b[a-wyz]\b/i.test(p.replace(/sqrt/gi, ''))) {
+    const cleanedExpr = p
+      .replace(/^(what\s+is|calculate|compute|evaluate|solve)\s+/i, '')
+      .replace(/[=?]+$/g, '')
+      .trim();
+    if (/[+\-*/^×÷()]|sqrt|[\d)]\s*[xX]\s*[\d(]/i.test(cleanedExpr)) {
+      const val = evaluateSafeArithmetic(cleanedExpr);
+      if (val !== null) {
+        const formatted = Number(val.toFixed(6));
+        const latexExpr = cleanedExpr
+          .replace(/([\d)])\s*[xX]\s*([\d(])/g, '$1 \\times $2')
+          .replace(/\*/g, ' \\times ')
+          .replace(/×/g, ' \\times ')
+          .replace(/÷/g, ' \\div ');
+        return {
+          text: `### Quick Calculation (Sub Zero 0.5)\n\n$$${latexExpr} = ${formatted}$$\n\n**Result:** $${formatted}$\n\n*Generated locally via Sub Zero 0.5 (First Offline AI).*`,
+          isOffline: true,
+        };
+      }
+    }
   }
 
   // 1. Math: Quadratic Equation: ax^2 + bx + c = 0

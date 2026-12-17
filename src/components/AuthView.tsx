@@ -7,7 +7,7 @@ import {
   updateProfile,
 } from 'firebase/auth';
 import { auth, googleProvider, FIREBASE_PROJECT_ID } from '../firebase';
-import { ArrowRight, Mail, Lock, User, CheckCircle2, AlertCircle, KeyRound, Sun, Moon, WifiOff, ExternalLink } from 'lucide-react';
+import { ArrowRight, Mail, Lock, User, CheckCircle2, AlertCircle, KeyRound, Sun, Moon, WifiOff, ExternalLink, Zap } from 'lucide-react';
 import { FrostLogo } from './FrostLogo';
 import { ThemeStylePicker } from './ThemeStylePicker';
 import { TOTAL_CONFIG_COUNT } from '../data/quizConfigs';
@@ -25,6 +25,7 @@ interface AuthViewProps {
   appStyle?: AppStyle;
   onChangeAppStyle?: (style: AppStyle) => void;
   onOpenOfflineQuiz?: (quiz: QuizDocument) => void;
+  onOpenOfflineAi?: () => void;
 }
 
 export const AuthView: React.FC<AuthViewProps> = ({
@@ -34,6 +35,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
   appStyle = 'frost',
   onChangeAppStyle,
   onOpenOfflineQuiz,
+  onOpenOfflineAi,
 }) => {
   const styleLabel = getAppStyleOption(appStyle).label;
   const isOnline = useOnlineStatus();
@@ -466,32 +468,63 @@ export const AuthView: React.FC<AuthViewProps> = ({
             </button>
           )}
 
-          {!isOnline && cachedOfflineQuizzes.length > 0 && onOpenOfflineQuiz && (
-            <div className="pt-4 border-t border-slate-200/70 dark:border-slate-800 space-y-2.5">
+          {!isOnline && (onOpenOfflineAi || (cachedOfflineQuizzes.length > 0 && onOpenOfflineQuiz)) && (
+            <div className="pt-4 border-t border-slate-200/70 dark:border-slate-800 space-y-3">
               <div className="flex items-center gap-2 text-xs font-semibold text-amber-700 dark:text-amber-300">
                 <WifiOff className="w-3.5 h-3.5 shrink-0" />
-                <span>Offline Mode — Saved Quizzes Available</span>
+                <span>Offline Mode</span>
               </div>
-              <div className="space-y-2 max-h-44 overflow-y-auto">
-                {cachedOfflineQuizzes.map((qz) => (
-                  <button
-                    key={qz.id}
-                    type="button"
-                    onClick={() => onOpenOfflineQuiz(qz)}
-                    className="w-full flex items-center justify-between gap-2 px-3 py-2 text-left fq-frost-soft rounded-xl hover:bg-white/80 dark:hover:bg-slate-800/70 transition-colors"
-                  >
+
+              {onOpenOfflineAi && (
+                <button
+                  type="button"
+                  onClick={onOpenOfflineAi}
+                  className="w-full flex items-center justify-between gap-3 px-3.5 py-2.5 min-h-[48px] text-left bg-emerald-50/90 dark:bg-emerald-950/40 hover:bg-emerald-100/90 dark:hover:bg-emerald-950/65 border border-emerald-200/80 dark:border-emerald-800/70 rounded-xl transition-colors"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="w-8 h-8 rounded-lg bg-emerald-600/15 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 flex items-center justify-center shrink-0">
+                      <Zap className="w-4 h-4" />
+                    </div>
                     <div className="min-w-0">
                       <div className="text-xs font-semibold text-slate-900 dark:text-white truncate">
-                        {qz.title}
+                        Open Sub Zero 0.5 (First Offline AI)
                       </div>
-                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                        {qz.questions.length} questions
+                      <div className="text-[11px] text-slate-600 dark:text-slate-300 truncate">
+                        Chat, math, and quiz creator without internet
                       </div>
                     </div>
-                    <ExternalLink className="w-3.5 h-3.5 text-sky-600 shrink-0" />
-                  </button>
-                ))}
-              </div>
+                  </div>
+                  <ArrowRight className="w-4 h-4 text-emerald-700 dark:text-emerald-300 shrink-0" />
+                </button>
+              )}
+
+              {cachedOfflineQuizzes.length > 0 && onOpenOfflineQuiz && (
+                <div className="space-y-2">
+                  <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    Saved Quizzes
+                  </div>
+                  <div className="space-y-2 max-h-44 overflow-y-auto">
+                    {cachedOfflineQuizzes.map((qz) => (
+                      <button
+                        key={qz.id}
+                        type="button"
+                        onClick={() => onOpenOfflineQuiz(qz)}
+                        className="w-full flex items-center justify-between gap-2 px-3 py-2 text-left fq-frost-soft rounded-xl hover:bg-white/80 dark:hover:bg-slate-800/70 transition-colors"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                            {qz.title}
+                          </div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                            {qz.questions.length} questions
+                          </div>
+                        </div>
+                        <ExternalLink className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>

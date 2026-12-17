@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AiDetectionResult,
   QuestionGrade,
   QuizDocument,
   SubmissionDocument,
@@ -10,6 +11,13 @@ import {
   roundScoreValue,
 } from '../data/questionTypes';
 import { stripHtmlToText } from '../utils/sanitize';
+import { gradeSubZeroOfflineQuestion } from '../utils/subZeroOfflineEngine';
+import {
+  ANTI_GLACE_MODEL,
+  buildTooShortResult,
+  getAntiGlaceVerdictLabel,
+  isLongAnswerEligible,
+} from '../utils/antiGlace';
 import { auth } from '../firebase';
 import {
   ResponsiveContainer,
@@ -39,6 +47,11 @@ import {
   AlertTriangle,
   X,
   ClipboardCheck,
+  ScanSearch,
+  ShieldAlert,
+  ShieldCheck,
+  ShieldQuestion,
+  Loader2,
 } from 'lucide-react';
 
 interface AnalyticsViewProps {
@@ -63,6 +76,46 @@ const FROST_TOOLTIP_STYLE: React.CSSProperties = {
   fontSize: '12px',
 };
 
+const METER_WIDTH_CLASSES = [
+  'w-0',
+  'w-[5%]',
+  'w-[10%]',
+  'w-[15%]',
+  'w-[20%]',
+  'w-[25%]',
+  'w-[30%]',
+  'w-[35%]',
+  'w-[40%]',
+  'w-[45%]',
+  'w-1/2',
+  'w-[55%]',
+  'w-[60%]',
+  'w-[65%]',
+  'w-[70%]',
+  'w-3/4',
+  'w-[80%]',
+  'w-[85%]',
+  'w-[90%]',
+  'w-[95%]',
+  'w-full',
+] as const;
+
+function getMeterWidthClass(percent: number): string {
+  const clamped = Math.max(0, Math.min(100, Number(percent) || 0));
+  const idx = Math.round(clamped / 5);
+  return METER_WIDTH_CLASSES[idx] || 'w-0';
+}
+
+function getSubmissionAiFlagCounts(sub: SubmissionDocument): { likelyAi: number; mixed: number } {
+  let likelyAi = 0;
+  let mixed = 0;
+  Object.values(sub.grades || {}).forEach((g) => {
+    if (g?.aiDetection?.verdict === 'likely_ai') likelyAi += 1;
+    else if (g?.aiDetection?.verdict === 'mixed_uncertain') mixed += 1;
+  });
+  return { likelyAi, mixed };
+}
+
 export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
   quizzes,
   submissions,
@@ -79,6 +132,9 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
   const [inspectTab, setInspectTab] = useState<'grading' | 'proctoring'>('grading');
   const [draftGrades, setDraftGrades] = useState<Record<string, QuestionGrade>>({});
   const [aiGradingId, setAiGradingId] = useState<string | null>(null);
+  const [detectingId, setDetectingId] = useState<string | null>(null);
+  const [scanningAllAi, setScanningAllAi] = useState(false);
+  const [detectErrors, setDetectErrors] = useState<Record<string, string>>({});
   const [savingGrades, setSavingGrades] = useState(false);
 
   const selectedQuiz = useMemo(
@@ -201,6 +257,9 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
   const openInspector = (sub: SubmissionDocument) => {
     setInspectingSub(sub);
     setDraftGrades(JSON.parse(JSON.stringify(sub.grades || {})));
+    setDetectErrors({});
+    setDetectingId(null);
+    setScanningAllAi(false);
     setInspectTab('grading');
   };
 
@@ -209,8 +268,34 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
     const q = parentQuiz?.questions.find((item) => item.id === questionId);
     if (!parentQuiz || !q) return;
 
+    const applySubZeroOfflineGrade = () => {
+      const offlineGrade = gradeSubZeroOfflineQuestion(
+        stripHtmlToText(q.correctionHtml),
+        sub.answers?.[questionId] ?? '',
+        q.points,
+        q.acceptedAnswers
+      );
+      setDraftGrades((prev) => ({
+        ...prev,
+        [questionId]: {
+          earnedPoints: offlineGrade.earnedPoints,
+          maxPoints: q.points,
+          isCorrect: offlineGrade.isCorrect,
+          isPartial: offlineGrade.isPartial,
+          gradedBy: 'ai',
+          feedback: offlineGrade.feedback,
+          needsManualReview: false,
+          ...(prev[questionId]?.aiDetection ? { aiDetection: prev[questionId].aiDetection } : {}),
+        },
+      }));
+    };
+
     setAiGradingId(questionId);
     try {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        applySubZeroOfflineGrade();
+        return;
+      }
       const token = await auth.currentUser?.getIdToken().catch(() => '');
       const res = await fetch('/api/frost/grade', {
         method: 'POST',
@@ -244,13 +329,128 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
             gradedBy: 'ai',
             feedback: data.feedback || 'Graded by Frost AI.',
             needsManualReview: false,
+            ...(prev[questionId]?.aiDetection ? { aiDetection: prev[questionId].aiDetection } : {}),
           },
         }));
+      } else if (res.status >= 500 || res.status === 0) {
+        applySubZeroOfflineGrade();
       }
     } catch {
-      // Non-fatal if Frost AI endpoint is unconfigured
+      applySubZeroOfflineGrade();
     } finally {
       setAiGradingId(null);
+    }
+  };
+
+  const handleDetectAiAnswer = async (sub: SubmissionDocument, questionId: string) => {
+    const parentQuiz = quizMap.get(sub.quizId);
+    const q = parentQuiz?.questions.find((item) => item.id === questionId);
+    if (!parentQuiz || !q) return;
+
+    const { eligible, text, wordCount } = isLongAnswerEligible(q.type, sub.answers?.[questionId]);
+    if (!eligible) return;
+
+    setDetectErrors((prev) => {
+      const next = { ...prev };
+      delete next[questionId];
+      return next;
+    });
+
+    const saveDetectionToDraft = (result: AiDetectionResult) => {
+      setDraftGrades((prev) => {
+        const existing = prev[questionId] || {
+          earnedPoints: 0,
+          maxPoints: q.points,
+          isCorrect: false,
+          isPartial: false,
+          gradedBy: 'manual' as const,
+        };
+        return {
+          ...prev,
+          [questionId]: {
+            ...existing,
+            aiDetection: result,
+          },
+        };
+      });
+    };
+
+    if (wordCount < ANTI_GLACE_MODEL.minWords) {
+      saveDetectionToDraft(buildTooShortResult(wordCount));
+      return;
+    }
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setDetectErrors((prev) => ({
+        ...prev,
+        [questionId]: 'Anti-Glace requires an internet connection to scan long answers.',
+      }));
+      return;
+    }
+
+    setDetectingId(questionId);
+    try {
+      const token = await auth.currentUser?.getIdToken().catch(() => '');
+      if (!token) {
+        setDetectErrors((prev) => ({
+          ...prev,
+          [questionId]: 'Please sign in again to run Anti-Glace.',
+        }));
+        return;
+      }
+
+      const res = await fetch('/api/frost/anti-glace', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          answerText: text,
+          questionPrompt: stripHtmlToText(q.promptHtml),
+        }),
+      });
+      const raw = await res.text();
+      let data: any = {};
+      try {
+        data = raw ? JSON.parse(raw) : {};
+      } catch {
+        data = {};
+      }
+      if (!res.ok) {
+        setDetectErrors((prev) => ({
+          ...prev,
+          [questionId]: data?.error || 'Anti-Glace scan failed. Please try again.',
+        }));
+        return;
+      }
+      saveDetectionToDraft(data as AiDetectionResult);
+    } catch {
+      setDetectErrors((prev) => ({
+        ...prev,
+        [questionId]: 'Could not reach Anti-Glace. Check your connection and try again.',
+      }));
+    } finally {
+      setDetectingId((cur) => (cur === questionId ? null : cur));
+    }
+  };
+
+  const handleScanAllLongAnswers = async (sub: SubmissionDocument) => {
+    const parentQuiz = quizMap.get(sub.quizId);
+    if (!parentQuiz) return;
+    const targets = parentQuiz.questions.filter((q) => {
+      const check = isLongAnswerEligible(q.type, sub.answers?.[q.id]);
+      return check.eligible && check.wordCount >= ANTI_GLACE_MODEL.minWords;
+    });
+    if (targets.length === 0) return;
+
+    setScanningAllAi(true);
+    try {
+      for (const q of targets) {
+        await handleDetectAiAnswer(sub, q.id);
+      }
+    } finally {
+      setScanningAllAi(false);
     }
   };
 
@@ -700,6 +900,24 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
                           ? 'Graded'
                           : 'Auto-Graded'}
                       </span>
+                      {(() => {
+                        const flags = getSubmissionAiFlagCounts(sub);
+                        if (flags.likelyAi > 0) {
+                          return (
+                            <div className="text-[11px] font-medium text-rose-600 dark:text-rose-400 mt-0.5">
+                              {ANTI_GLACE_MODEL.name}: {flags.likelyAi} likely AI
+                            </div>
+                          );
+                        }
+                        if (flags.mixed > 0) {
+                          return (
+                            <div className="text-[11px] text-amber-600 dark:text-amber-400 mt-0.5">
+                              {ANTI_GLACE_MODEL.name}: {flags.mixed} mixed
+                            </div>
+                          );
+                        }
+                        return null;
+                      })()}
                     </td>
                     <td className="py-3 px-4 text-right font-mono tabular-nums text-xs">
                       <span
@@ -807,15 +1025,42 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
               </div>
 
               {inspectTab === 'grading' && (
-                <button
-                  type="button"
-                  disabled={savingGrades}
-                  onClick={handleSaveManualGrades}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-sky-600 hover:bg-sky-700 rounded-xl disabled:opacity-50"
-                >
-                  <CheckCircle2 className="w-4 h-4" />
-                  {savingGrades ? 'Saving Marks...' : 'Save Final Marks'}
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  {(() => {
+                    const scannableCount = (inspectedQuiz?.questions || []).filter((q) => {
+                      const check = isLongAnswerEligible(q.type, inspectingSub.answers?.[q.id]);
+                      return check.eligible && check.wordCount >= ANTI_GLACE_MODEL.minWords;
+                    }).length;
+                    if (scannableCount === 0) return null;
+                    return (
+                      <button
+                        type="button"
+                        disabled={scanningAllAi || detectingId !== null}
+                        onClick={() => handleScanAllLongAnswers(inspectingSub)}
+                        title="Run Anti-Glace AI detector across all long answers (grading only)"
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-indigo-700 dark:text-indigo-300 bg-indigo-500/10 hover:bg-indigo-500/15 border border-indigo-500/20 rounded-xl disabled:opacity-50 transition-colors"
+                      >
+                        {scanningAllAi ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <ScanSearch className="w-3.5 h-3.5" />
+                        )}
+                        {scanningAllAi
+                          ? `Scanning with ${ANTI_GLACE_MODEL.name}...`
+                          : `${ANTI_GLACE_MODEL.name} Scan (${scannableCount})`}
+                      </button>
+                    );
+                  })()}
+                  <button
+                    type="button"
+                    disabled={savingGrades}
+                    onClick={handleSaveManualGrades}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-sky-600 hover:bg-sky-700 rounded-xl disabled:opacity-50"
+                  >
+                    <CheckCircle2 className="w-4 h-4" />
+                    {savingGrades ? 'Saving Marks...' : 'Save Final Marks'}
+                  </button>
+                </div>
               )}
             </div>
 
@@ -833,6 +1078,9 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
                     };
                     const rawAns = inspectingSub.answers?.[q.id];
                     const formattedAns = getUserAnswerPreview(q, rawAns);
+                    const longCheck = isLongAnswerEligible(q.type, rawAns);
+                    const detection = g.aiDetection;
+                    const detectError = detectErrors[q.id];
 
                     return (
                       <div
@@ -843,13 +1091,39 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
                           <div className="space-y-1 flex-1 min-w-0">
                             <div className="text-xs font-mono text-slate-500 dark:text-slate-400">
                               Q{idx + 1} &middot; {q.type.replace(/_/g, ' ')} &middot; Max {q.points} pts
+                              {longCheck.eligible && longCheck.wordCount > 0 ? ` · ${longCheck.wordCount} words` : ''}
                             </div>
                             <div className="text-sm font-medium text-slate-900 dark:text-white">
                               {stripHtmlToText(q.promptHtml)}
                             </div>
                           </div>
 
-                          <div className="flex items-center gap-2 shrink-0">
+                          <div className="flex flex-wrap items-center gap-2 shrink-0">
+                            {longCheck.eligible && (
+                              <button
+                                type="button"
+                                disabled={detectingId === q.id || scanningAllAi || longCheck.wordCount === 0}
+                                onClick={() => handleDetectAiAnswer(inspectingSub, q.id)}
+                                title={
+                                  longCheck.wordCount === 0
+                                    ? 'No written response to scan'
+                                    : `${ANTI_GLACE_MODEL.tagline} — scan this response`
+                                }
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-indigo-700 dark:text-indigo-300 bg-indigo-500/10 border border-indigo-500/20 rounded-lg hover:bg-indigo-500/15 disabled:opacity-50 transition-colors"
+                              >
+                                {detectingId === q.id ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <ScanSearch className="w-3.5 h-3.5" />
+                                )}
+                                {detectingId === q.id
+                                  ? 'Scanning...'
+                                  : detection
+                                  ? 'Re-scan'
+                                  : ANTI_GLACE_MODEL.name}
+                              </button>
+                            )}
+
                             <button
                               type="button"
                               disabled={aiGradingId === q.id}
@@ -893,7 +1167,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
                           <div className="flex flex-wrap items-baseline gap-1.5">
                             <strong>Candidate Response:</strong>{' '}
                             <span
-                              className={`font-medium ${
+                              className={`font-medium whitespace-pre-wrap break-words ${
                                 g.isCorrect
                                   ? 'text-emerald-700 dark:text-emerald-400'
                                   : g.isPartial
@@ -932,6 +1206,102 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
                             />
                           )}
                         </div>
+
+                        {detectError && (
+                          <div className="flex items-start gap-2 px-3 py-2 rounded-xl bg-rose-500/10 border border-rose-500/20 text-xs text-rose-700 dark:text-rose-300">
+                            <AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+                            <span>{detectError}</span>
+                          </div>
+                        )}
+
+                        {detection && !detectError && (() => {
+                          const isAi = detection.verdict === 'likely_ai';
+                          const isMixed = detection.verdict === 'mixed_uncertain';
+                          const isHuman = detection.verdict === 'likely_human';
+                          const toneBox = isAi
+                            ? 'bg-rose-500/[0.07] border-rose-500/25'
+                            : isMixed
+                            ? 'bg-amber-500/[0.07] border-amber-500/25'
+                            : isHuman
+                            ? 'bg-emerald-500/[0.07] border-emerald-500/25'
+                            : 'bg-slate-500/[0.06] border-slate-300/60 dark:border-slate-700/70';
+                          const toneText = isAi
+                            ? 'text-rose-700 dark:text-rose-300'
+                            : isMixed
+                            ? 'text-amber-700 dark:text-amber-300'
+                            : isHuman
+                            ? 'text-emerald-700 dark:text-emerald-300'
+                            : 'text-slate-600 dark:text-slate-300';
+                          const toneBar = isAi
+                            ? 'bg-rose-500'
+                            : isMixed
+                            ? 'bg-amber-500'
+                            : isHuman
+                            ? 'bg-emerald-500'
+                            : 'bg-slate-400';
+                          const Icon = isAi ? ShieldAlert : isHuman ? ShieldCheck : ShieldQuestion;
+
+                          return (
+                            <div className={`p-3 rounded-xl border text-xs space-y-2 ${toneBox}`}>
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                                  <Icon className={`w-4 h-4 shrink-0 ${toneText}`} />
+                                  <span className="font-semibold text-slate-900 dark:text-white">
+                                    {ANTI_GLACE_MODEL.name}
+                                  </span>
+                                  <span className="text-slate-400" aria-hidden="true">&middot;</span>
+                                  <span className={`font-semibold ${toneText}`}>
+                                    {getAntiGlaceVerdictLabel(detection.verdict)}
+                                  </span>
+                                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                                    (Grading only)
+                                  </span>
+                                </div>
+                                {detection.verdict !== 'too_short' && (
+                                  <div className="flex items-center gap-2 font-mono tabular-nums">
+                                    <span className={`font-semibold ${toneText}`}>
+                                      {detection.aiLikelihood}% AI likelihood
+                                    </span>
+                                    <span className="text-[11px] font-sans text-slate-500 dark:text-slate-400 capitalize">
+                                      {detection.confidence} confidence
+                                    </span>
+                                  </div>
+                                )}
+                              </div>
+
+                              {detection.verdict !== 'too_short' && (
+                                <div
+                                  role="progressbar"
+                                  aria-label="Estimated AI writing likelihood"
+                                  aria-valuenow={detection.aiLikelihood}
+                                  aria-valuemin={0}
+                                  aria-valuemax={100}
+                                  className="w-full h-1.5 rounded-full bg-slate-200/80 dark:bg-slate-800/90 overflow-hidden"
+                                >
+                                  <div
+                                    className={`h-full rounded-full transition-all ${toneBar} ${getMeterWidthClass(detection.aiLikelihood)}`}
+                                  />
+                                </div>
+                              )}
+
+                              <p className="text-slate-700 dark:text-slate-200 leading-relaxed">
+                                {detection.summary}
+                              </p>
+
+                              {detection.signals.length > 0 && (
+                                <ul className="space-y-1 pl-4 list-disc text-[11px] text-slate-600 dark:text-slate-300">
+                                  {detection.signals.map((signal, sIdx) => (
+                                    <li key={sIdx}>{signal}</li>
+                                  ))}
+                                </ul>
+                              )}
+
+                              <div className="text-[11px] text-slate-500 dark:text-slate-400 pt-0.5">
+                                Estimate for grader review only — not definitive proof.
+                              </div>
+                            </div>
+                          );
+                        })()}
 
                         <input
                           type="text"

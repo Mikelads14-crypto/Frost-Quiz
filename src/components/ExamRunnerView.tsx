@@ -706,8 +706,21 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
                 hasPendingManual = true;
               }
             } catch {
-              grades[q.id] = g;
-              hasPendingManual = true;
+              const offlineGrade = gradeSubZeroOfflineQuestion(
+                stripHtmlToText(q.correctionHtml),
+                currentAnswers[q.id],
+                q.points,
+                q.acceptedAnswers
+              );
+              grades[q.id] = {
+                earnedPoints: offlineGrade.earnedPoints,
+                maxPoints: q.points,
+                isCorrect: offlineGrade.isCorrect,
+                isPartial: offlineGrade.isPartial,
+                gradedBy: 'ai',
+                feedback: offlineGrade.feedback,
+                needsManualReview: false,
+              };
             }
           } else if (!onlineNow && g.needsManualReview && config.gradingMode === 'ai_assisted' && !isEmptyAnswer(currentAnswers[q.id])) {
             const offlineGrade = gradeSubZeroOfflineQuestion(
