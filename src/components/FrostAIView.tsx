@@ -18,6 +18,7 @@ import { QUESTION_TYPES, createDefaultQuestion } from '../data/questionTypes';
 import { compressImageFile, generateSafeId } from '../utils/sanitize';
 import { convertInlineMarkdownToHtml, renderRichHtmlWithMath } from '../utils/aiTextFormat';
 import { FrostMarkdown } from './FrostMarkdown';
+import { generateSubZeroOfflineChat, generateSubZeroOfflineQuiz } from '../utils/subZeroOfflineEngine';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import {
   Send,
@@ -40,6 +41,7 @@ import {
   Copy,
   Check,
   Sigma,
+  Zap,
 } from 'lucide-react';
 
 interface FrostAIViewProps {
@@ -249,9 +251,11 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
   const handleSendChat = async (e: React.FormEvent) => {
     e.preventDefault();
     if ((!promptInput.trim() && chatImages.length === 0) || sending) return;
-    if (!isOnline) {
-      setChatError('Frost AI requires an active internet connection.');
-      return;
+
+    // Sub Zero 0.5 runs locally offline inside the browser!
+    const effectiveModel = !isOnline && selectedModel !== 'sub-zero-0.5' ? 'sub-zero-0.5' : selectedModel;
+    if (!isOnline && selectedModel !== 'sub-zero-0.5') {
+      setSelectedModel('sub-zero-0.5');
     }
 
     setChatError(null);
@@ -259,14 +263,14 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
     try {
       let thread = activeThread;
       if (!thread) {
-        thread = await onCreateThread(selectedModel);
+        thread = await onCreateThread(effectiveModel);
       }
 
       const userMsg: FrostMessage = {
         id: generateSafeId('msg'),
         role: 'user',
         text: promptInput.trim() || (createImageToggle ? 'Create an illustration' : 'Analyze attached image'),
-        modelId: selectedModel,
+        modelId: effectiveModel,
         timestamp: new Date().toISOString(),
         attachedImages: chatImages.length > 0 ? chatImages : undefined,
       };
@@ -280,7 +284,7 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
       const updatedUserThread: FrostChatThread = {
         ...thread,
         title: nextTitle,
-        modelId: selectedModel,
+        modelId: effectiveModel,
         messages: optimisticMessages,
       };
       await onSaveThread(updatedUserThread);
@@ -290,6 +294,43 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
       const wantImg = createImageToggle;
       setPromptInput('');
       setChatImages([]);
+
+      // Offline execution path for Sub Zero 0.5
+      if (!isOnline && effectiveModel === 'sub-zero-0.5') {
+        await new Promise((r) => setTimeout(r, 380));
+        const offlineResult = await generateSubZeroOfflineChat(
+          sentPrompt,
+          optimisticMessages.slice(-8).map((m) => ({ role: m.role, text: m.text })),
+          wantImg
+        );
+
+        const aiMsg: FrostMessage = {
+          id: generateSafeId('msg'),
+          role: 'assistant',
+          text: offlineResult.text,
+          modelId: 'sub-zero-0.5',
+          timestamp: new Date().toISOString(),
+          generatedImage: offlineResult.generatedImage,
+        };
+
+        await onSaveThread({
+          ...updatedUserThread,
+          messages: [...optimisticMessages, aiMsg],
+        });
+
+        setUsage((prev) => {
+          const cur = prev['sub-zero-0.5'];
+          return {
+            ...prev,
+            'sub-zero-0.5': {
+              ...cur,
+              usedRequestsToday: (cur?.usedRequestsToday || 0) + 1,
+              usedToday: (cur?.usedToday || 0) + (offlineResult.generatedImage ? 1 : 0),
+            },
+          };
+        });
+        return;
+      }
 
       const authHeaders = await getAuthHeaders();
       const res = await fetch('/api/frost/chat', {
@@ -376,17 +417,40 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
 
   const handleGenerateQuiz = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isOnline) {
-      setGenError('Frost AI quiz generation requires an active internet connection.');
-      return;
-    }
     if (!genPrompt.trim() && !genSourceText.trim() && genImages.length === 0) {
       setGenError('Provide a prompt, paste text notes, or upload at least one image.');
       return;
     }
+
+    const effectiveModel = !isOnline && selectedModel !== 'sub-zero-0.5' ? 'sub-zero-0.5' : selectedModel;
+    if (!isOnline && selectedModel !== 'sub-zero-0.5') {
+      setSelectedModel('sub-zero-0.5');
+    }
+
     const targetCount = Math.min(Math.max(Math.round(Number(genCount) || 5), 1), maxQuestionsAllowed);
     setGenError(null);
     setGeneratingQuiz(true);
+
+    // Sub Zero 0.5 Offline Quiz Generation directly in browser
+    if (!isOnline && effectiveModel === 'sub-zero-0.5') {
+      try {
+        await new Promise((r) => setTimeout(r, 450));
+        const offlineQuiz = await generateSubZeroOfflineQuiz({
+          prompt: genPrompt,
+          sourceText: genSourceText,
+          questionCount: targetCount,
+          questionTypes: genTypes,
+          difficulty: genDifficulty,
+          defaultPoints: genPoints,
+        });
+        setGeneratedDraft(offlineQuiz);
+      } catch (err: any) {
+        setGenError(err?.message || 'Failed to generate offline quiz questions.');
+      } finally {
+        setGeneratingQuiz(false);
+      }
+      return;
+    }
     try {
       const authHeaders = await getAuthHeaders();
       const res = await fetch('/api/frost/generate-quiz', {
@@ -512,13 +576,39 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
 
   return (
     <div className="space-y-6">
-      {/* Offline Banner */}
+      {/* Offline Banner & Model Status */}
       {!isOnline && (
-        <div className="p-3.5 rounded-xl bg-amber-50/90 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/60 text-xs text-amber-800 dark:text-amber-300 flex items-center gap-2.5">
-          <WifiOff className="w-4 h-4 shrink-0" />
-          <span>
-            You are currently offline. Frost AI requires an internet connection — your quizzes can still be built offline in Quiz Builder.
-          </span>
+        <div
+          className={`p-3.5 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-3 ${
+            selectedModel === 'sub-zero-0.5'
+              ? 'bg-emerald-50/90 dark:bg-emerald-950/40 border-emerald-300 dark:border-emerald-800/70 text-emerald-900 dark:text-emerald-200'
+              : 'bg-amber-50/90 dark:bg-amber-950/40 border-amber-200 dark:border-amber-900/60 text-amber-800 dark:text-amber-300'
+          }`}
+        >
+          <div className="flex items-center gap-2.5">
+            <WifiOff className="w-4 h-4 shrink-0" />
+            <span>
+              {selectedModel === 'sub-zero-0.5' ? (
+                <>
+                  <strong>Sub Zero 0.5 Offline Engine Active:</strong> You are offline, but you can chat, solve math equations, generate SVG diagrams, and build quizzes directly in your browser.
+                </>
+              ) : (
+                <>
+                  You are currently offline. Cloud models ({currentModelSpec.name}) require internet.
+                </>
+              )}
+            </span>
+          </div>
+          {selectedModel !== 'sub-zero-0.5' && (
+            <button
+              type="button"
+              onClick={() => setSelectedModel('sub-zero-0.5')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm transition-colors"
+            >
+              <Zap className="w-3.5 h-3.5" />
+              Switch to Sub Zero 0.5 (Offline)
+            </button>
+          )}
         </div>
       )}
 
@@ -641,6 +731,7 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
             const active = selectedModel === id;
             const modelUse = usage[id];
             const modelUnlimited = isAdmin || Boolean(modelUse?.unlimited) || modelUse?.dailyRequestLimit === -1;
+            const isSubZero = id === 'sub-zero-0.5';
             return (
               <button
                 key={id}
@@ -648,7 +739,11 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
                 onClick={() => setSelectedModel(id)}
                 className={`text-left p-3.5 rounded-xl border transition-colors space-y-1.5 ${
                   active
-                    ? 'border-sky-500/80 bg-sky-50/75 dark:bg-sky-950/45 ring-1 ring-sky-500/25'
+                    ? isSubZero && !isOnline
+                      ? 'border-emerald-500 bg-emerald-50/80 dark:bg-emerald-950/45 ring-1 ring-emerald-500/35'
+                      : 'border-sky-500/80 bg-sky-50/75 dark:bg-sky-950/45 ring-1 ring-sky-500/25'
+                    : isSubZero && !isOnline
+                    ? 'border-emerald-300/80 dark:border-emerald-800/60 bg-emerald-50/40 dark:bg-emerald-950/20'
                     : 'border-slate-200/80 dark:border-slate-800/70 bg-white/45 dark:bg-slate-950/35 hover:bg-white/75 dark:hover:bg-slate-900/60'
                 }`}
               >
@@ -657,11 +752,16 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
                     <span className="text-sm font-semibold text-slate-900 dark:text-white truncate">
                       {m.name}
                     </span>
-                    {m.badge && (
+                    {isSubZero ? (
+                      <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded bg-emerald-600 text-white shrink-0 inline-flex items-center gap-0.5">
+                        <Zap className="w-2.5 h-2.5" />
+                        Works Offline
+                      </span>
+                    ) : m.badge ? (
                       <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded bg-sky-600 text-white shrink-0">
                         {m.badge}
                       </span>
-                    )}
+                    ) : null}
                   </div>
                   {modelUnlimited ? (
                     <span className="inline-flex items-center gap-1 text-[11px] font-mono font-semibold text-emerald-600 dark:text-emerald-400 shrink-0">
@@ -988,6 +1088,8 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
                   placeholder={
                     createImageToggle
                       ? `Describe an image or diagram for ${currentModelSpec.name} to create...`
+                      : !isOnline && selectedModel === 'sub-zero-0.5'
+                      ? `Message Sub Zero 0.5 (Offline Engine)... (equations, daily tasks, study plan)`
                       : `Message Frost AI (${currentModelSpec.name})...`
                   }
                   className="order-first sm:order-none w-full sm:w-auto sm:flex-1 px-3.5 py-2.5 text-sm bg-white/75 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-700/70 rounded-xl focus:outline-none focus:ring-2 focus:ring-sky-500/30"
@@ -995,11 +1097,11 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
 
                 <button
                   type="submit"
-                  disabled={sending || !isOnline}
+                  disabled={sending || (!isOnline && selectedModel !== 'sub-zero-0.5')}
                   className="ml-auto sm:ml-0 min-h-[42px] inline-flex items-center gap-1.5 px-4 py-2.5 text-sm font-medium text-white bg-sky-600 hover:bg-sky-700 rounded-xl disabled:opacity-50 whitespace-nowrap shrink-0 shadow-sm shadow-sky-600/20"
                 >
                   <Send className="w-4 h-4" />
-                  {sending ? 'Thinking...' : 'Send'}
+                  {sending ? 'Thinking...' : !isOnline && selectedModel === 'sub-zero-0.5' ? 'Send (Offline)' : 'Send'}
                 </button>
               </div>
             </form>
@@ -1208,12 +1310,14 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
 
             <button
               type="submit"
-              disabled={generatingQuiz || !isOnline}
+              disabled={generatingQuiz || (!isOnline && selectedModel !== 'sub-zero-0.5')}
               className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-sky-600 hover:bg-sky-700 rounded-xl disabled:opacity-50 shadow-sm shadow-sky-600/20"
             >
               <Sparkles className="w-4 h-4" />
               {generatingQuiz
                 ? `${currentModelSpec.name} is generating ${genCount} questions...`
+                : !isOnline && selectedModel === 'sub-zero-0.5'
+                ? `Generate ${genCount} Questions (Offline Sub Zero 0.5)`
                 : `Generate ${genCount} Quiz Questions`}
             </button>
           </form>

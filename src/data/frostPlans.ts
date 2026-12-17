@@ -62,8 +62,9 @@ export const FROST_MODEL_DEFINITIONS: Record<FrostModelId, FrostModelDefinition>
   'sub-zero-0.5': {
     id: 'sub-zero-0.5',
     name: 'Sub Zero 0.5',
-    tagline: 'Ultra-Fast Lightweight Model',
-    summary: 'Instant answers, rapid extraction & fast image creation',
+    tagline: 'Ultra-Fast Lightweight Model · Works Offline',
+    summary: 'Instant answers, offline math & study solutions, rapid quiz builder',
+    badge: 'Works Offline & Online',
     geminiModel: 'gemini-3.5-flash-lite',
     canGenerateImages: true,
     systemPersona:

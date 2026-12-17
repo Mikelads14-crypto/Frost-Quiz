@@ -21,6 +21,7 @@ import { auth, db } from '../firebase';
 import { QuestionInteractive } from './QuestionInteractive';
 import { generateSafeId, sha256Hex, stripHtmlToText } from '../utils/sanitize';
 import { renderRichHtmlWithMath } from '../utils/aiTextFormat';
+import { gradeSubZeroOfflineQuestion } from '../utils/subZeroOfflineEngine';
 import { checkActiveInternet, useOnlineStatus } from '../hooks/useOnlineStatus';
 import {
   flushPendingSubmissions,
@@ -706,6 +707,22 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
               grades[q.id] = g;
               hasPendingManual = true;
             }
+          } else if (!onlineNow && g.needsManualReview && config.gradingMode === 'ai_assisted' && !isEmptyAnswer(currentAnswers[q.id])) {
+            const offlineGrade = gradeSubZeroOfflineQuestion(
+              stripHtmlToText(q.correctionHtml),
+              currentAnswers[q.id],
+              q.points,
+              q.acceptedAnswers
+            );
+            grades[q.id] = {
+              earnedPoints: offlineGrade.earnedPoints,
+              maxPoints: q.points,
+              isCorrect: offlineGrade.isCorrect,
+              isPartial: offlineGrade.isPartial,
+              gradedBy: 'ai',
+              feedback: offlineGrade.feedback,
+              needsManualReview: false,
+            };
           } else {
             grades[q.id] = g;
             if (g.needsManualReview) hasPendingManual = true;
