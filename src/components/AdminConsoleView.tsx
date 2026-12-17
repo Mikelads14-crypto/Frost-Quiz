@@ -276,7 +276,7 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
             </div>
           </div>
 
-          <div className="fq-frost-soft inline-flex flex-wrap items-center gap-1 p-1 rounded-xl self-start lg:self-auto">
+          <div className="fq-frost-soft flex items-center gap-1 p-1 rounded-xl overflow-x-auto no-scrollbar max-w-full self-start lg:self-auto">
             <button
               type="button"
               onClick={() => setSubTab('chats')}
@@ -364,7 +364,7 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
                   className="w-full pl-8 pr-3 py-1.5 text-xs bg-white/80 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-700/70 rounded-xl focus:outline-none focus:ring-2 focus:ring-sky-500/30"
                 />
               </div>
-              <div className="flex items-center gap-1.5 overflow-x-auto">
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
                 {(['all', 'cool-2.0', 'frost-1.5', 'glace-1.0', 'sub-zero-0.5'] as const).map((m) => (
                   <button
                     key={m}
@@ -433,7 +433,7 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
           </div>
 
           {/* Right: Live Transcript Inspector */}
-          <div className="lg:col-span-8 fq-frost rounded-2xl flex flex-col h-[460px] sm:h-[580px] lg:h-[680px] overflow-hidden">
+          <div className="lg:col-span-8 fq-frost rounded-2xl flex flex-col h-[460px] sm:h-[580px] lg:h-[680px] overflow-hidden min-w-0">
             {!activeChat ? (
               <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-2 text-slate-500 dark:text-slate-400">
                 <MessageSquare className="w-8 h-8 opacity-40" />
@@ -481,7 +481,7 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
                   )}
                 </div>
 
-                <div className="flex-1 overflow-y-auto p-5 space-y-4">
+                <div className="flex-1 overflow-y-auto p-3.5 sm:p-5 space-y-4">
                   {(activeChat.messages || []).length === 0 ? (
                     <div className="text-center text-xs text-slate-400 py-12">
                       This thread has no messages yet.
@@ -493,7 +493,7 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
                         className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}
                       >
                         <div
-                          className={`max-w-[84%] rounded-2xl px-4 py-3 space-y-2 text-sm leading-relaxed ${
+                          className={`max-w-[92%] sm:max-w-[84%] min-w-0 rounded-2xl px-3.5 sm:px-4 py-2.5 sm:py-3 space-y-2 text-sm leading-relaxed ${
                             m.role === 'user'
                               ? 'bg-sky-600 text-white shadow-sm'
                               : 'fq-frost-soft text-slate-800 dark:text-slate-100'

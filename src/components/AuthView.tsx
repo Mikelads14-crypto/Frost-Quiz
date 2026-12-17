@@ -172,7 +172,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                 <div className="text-xs text-slate-200/85 mt-0.5">Quiz Configs</div>
               </div>
               <div className="p-3.5 rounded-xl bg-white/10 backdrop-blur-md border border-white/15">
-                <div className="text-2xl font-semibold font-mono tabular-nums">3</div>
+                <div className="text-2xl font-semibold font-mono tabular-nums">4</div>
                 <div className="text-xs text-slate-200/85 mt-0.5">Frost AI Models</div>
               </div>
             </div>
@@ -193,7 +193,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
           </button>
         )}
 
-        <div className="w-full max-w-md fq-frost rounded-2xl p-7 sm:p-9 space-y-7">
+        <div className="w-full max-w-md fq-frost rounded-2xl p-5 sm:p-9 space-y-6 sm:space-y-7">
           <div className="flex items-center justify-between lg:hidden">
             <FrostLogo size="sm" />
           </div>
@@ -254,7 +254,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                 type="button"
                 disabled={loading}
                 onClick={handleGoogleSignIn}
-                className="w-full flex items-center justify-center gap-3 px-4 py-2.5 bg-white/80 dark:bg-slate-900/75 hover:bg-white dark:hover:bg-slate-800 text-slate-900 dark:text-white text-sm font-medium border border-slate-200/80 dark:border-slate-700/80 rounded-xl transition-colors disabled:opacity-50"
+                className="w-full flex items-center justify-center gap-3 px-4 py-2.5 min-h-[44px] bg-white/80 dark:bg-slate-900/75 hover:bg-white dark:hover:bg-slate-800 text-slate-900 dark:text-white text-sm font-medium border border-slate-200/80 dark:border-slate-700/80 rounded-xl transition-colors disabled:opacity-50"
               >
                 <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
                   <path
@@ -409,7 +409,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
             <button
               type="submit"
               disabled={loading}
-              className="w-full flex items-center justify-center gap-2 px-4 py-2.5 bg-sky-600 hover:bg-sky-700 text-white text-sm font-medium rounded-lg transition-colors disabled:opacity-50"
+              className="w-full flex items-center justify-center gap-2 px-4 py-2.5 min-h-[44px] bg-sky-600 hover:bg-sky-700 text-white text-sm font-semibold rounded-xl shadow-sm shadow-sky-600/20 transition-colors disabled:opacity-50"
             >
               <span>
                 {loading

@@ -1828,10 +1828,11 @@ function FrostQuizApp() {
           <button
             type="button"
             onClick={() => setSplitMonitorPreview(true)}
-            className="fixed bottom-4 left-4 z-50 inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-sky-600/95 hover:bg-sky-500 rounded-xl shadow-lg backdrop-blur-md"
+            className="fixed bottom-3 left-3 sm:bottom-4 sm:left-4 z-50 inline-flex items-center gap-1.5 px-3 py-2 min-h-[40px] max-w-[calc(100vw-11rem)] text-xs font-semibold text-white bg-sky-600/95 hover:bg-sky-500 rounded-xl shadow-lg backdrop-blur-md"
           >
-            <Eye className="w-3.5 h-3.5" />
-            Show Live Proctor Video Monitor
+            <Eye className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate hidden sm:inline">Show Live Proctor Video Monitor</span>
+            <span className="truncate sm:hidden">Proctor Monitor</span>
           </button>
         )}
         <ExamRunnerView
@@ -2177,7 +2178,7 @@ function FrostQuizApp() {
             {!isOnline && (
               <span className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-amber-800 dark:text-amber-300 bg-amber-500/15 border border-amber-500/25 rounded-lg whitespace-nowrap">
                 <WifiOff className="w-3 h-3" />
-                <span className="hidden xs:inline sm:inline">Offline Mode</span>
+                <span className="hidden sm:inline">Offline Mode</span>
               </span>
             )}
             {pendingOpsCount + pendingSubsCount > 0 && isOnline && (
@@ -2213,16 +2214,16 @@ function FrostQuizApp() {
 
         {/* Floating Toast */}
         {toast && (
-          <div className="fixed bottom-4 right-4 left-4 sm:left-auto z-50 px-4 py-2.5 text-xs font-medium text-white bg-slate-900/90 dark:bg-sky-600/95 backdrop-blur-md border border-white/15 rounded-xl shadow-lg">
+          <div className="fixed bottom-[4.75rem] lg:bottom-5 right-4 left-4 sm:left-auto sm:max-w-sm z-50 px-4 py-2.5 text-xs font-medium text-white bg-slate-900/95 dark:bg-sky-600/95 backdrop-blur-md border border-white/15 rounded-xl shadow-xl">
             {toast}
           </div>
         )}
 
         {/* Viewport Container */}
-        <main className="flex-1 p-3.5 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto">
+        <main className="flex-1 p-3.5 sm:p-6 lg:p-8 pb-24 lg:pb-8 max-w-7xl w-full mx-auto">
           {/* TAB: DASHBOARD */}
           {activeTab === 'dashboard' && (
-            <div className="space-y-6 sm:space-y-8">
+            <div className="space-y-5 sm:space-y-8">
               <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
                 <div>
                   <h1 className="text-xl sm:text-2xl font-semibold tracking-tight text-slate-900 dark:text-white">
@@ -2232,18 +2233,18 @@ function FrostQuizApp() {
                     Build proctored assessments across 40 question types, configure {TOTAL_CONFIG_COUNT} controls, or generate exams with Frost AI.
                   </p>
                 </div>
-                <div className="flex flex-wrap items-center gap-2.5">
+                <div className="flex flex-wrap items-center gap-2 sm:gap-2.5">
                   <button
                     type="button"
                     onClick={() => handleCreateNewQuiz(true)}
-                    className="px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 fq-frost rounded-xl hover:bg-white/90 dark:hover:bg-slate-800/80 transition-colors whitespace-nowrap"
+                    className="flex-1 sm:flex-none px-3.5 py-2 min-h-[38px] text-xs font-medium text-slate-700 dark:text-slate-200 fq-frost rounded-xl hover:bg-white/90 dark:hover:bg-slate-800/80 transition-colors whitespace-nowrap"
                   >
                     Create Sample Assessment
                   </button>
                   <button
                     type="button"
                     onClick={() => setActiveTab('frost_ai')}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-sky-700 dark:text-sky-200 bg-sky-500/10 dark:bg-sky-400/15 border border-sky-500/25 rounded-xl hover:bg-sky-500/20 backdrop-blur-md transition-colors whitespace-nowrap"
+                    className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3.5 py-2 min-h-[38px] text-xs font-medium text-sky-700 dark:text-sky-200 bg-sky-500/10 dark:bg-sky-400/15 border border-sky-500/25 rounded-xl hover:bg-sky-500/20 backdrop-blur-md transition-colors whitespace-nowrap"
                   >
                     <Sparkles className="w-3.5 h-3.5" />
                     Open Frost AI
@@ -2251,29 +2252,29 @@ function FrostQuizApp() {
                 </div>
               </div>
 
-              {/* 4-Column Frosted KPI Strip */}
-              <div className="grid grid-cols-2 lg:grid-cols-4 fq-frost rounded-2xl divide-y lg:divide-y-0 lg:divide-x divide-slate-200/60 dark:divide-slate-800/70">
-                <div className="p-5">
-                  <div className="text-xs text-slate-500 dark:text-slate-400">Total Quizzes</div>
-                  <div className="text-2xl font-mono font-semibold tabular-nums mt-1 text-slate-900 dark:text-white">
+              {/* 4-Column Frosted KPI Cards */}
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+                <div className="fq-frost rounded-2xl p-4 sm:p-5 transition-shadow">
+                  <div className="text-xs text-slate-500 dark:text-slate-400 font-medium">Total Quizzes</div>
+                  <div className="text-2xl sm:text-3xl font-mono font-semibold tabular-nums mt-1 text-slate-900 dark:text-white">
                     {quizzes.length}
                   </div>
                 </div>
-                <div className="p-5">
-                  <div className="text-xs text-slate-500 dark:text-slate-400">Total Submissions</div>
-                  <div className="text-2xl font-mono font-semibold tabular-nums mt-1 text-slate-900 dark:text-white">
+                <div className="fq-frost rounded-2xl p-4 sm:p-5 transition-shadow">
+                  <div className="text-xs text-slate-500 dark:text-slate-400 font-medium">Submissions</div>
+                  <div className="text-2xl sm:text-3xl font-mono font-semibold tabular-nums mt-1 text-slate-900 dark:text-white">
                     {submissions.length}
                   </div>
                 </div>
-                <div className="p-5">
-                  <div className="text-xs text-slate-500 dark:text-slate-400">Average Score</div>
-                  <div className="text-2xl font-mono font-semibold tabular-nums mt-1 text-slate-900 dark:text-white">
+                <div className="fq-frost rounded-2xl p-4 sm:p-5 transition-shadow">
+                  <div className="text-xs text-slate-500 dark:text-slate-400 font-medium">Average Score</div>
+                  <div className="text-2xl sm:text-3xl font-mono font-semibold tabular-nums mt-1 text-slate-900 dark:text-white">
                     {avgScoreAll}%
                   </div>
                 </div>
-                <div className="p-5">
-                  <div className="text-xs text-slate-500 dark:text-slate-400">Live Proctored Examinees</div>
-                  <div className="text-2xl font-mono font-semibold tabular-nums text-sky-600 dark:text-sky-400 mt-1">
+                <div className="fq-frost rounded-2xl p-4 sm:p-5 transition-shadow">
+                  <div className="text-xs text-slate-500 dark:text-slate-400 font-medium">Live Examinees</div>
+                  <div className="text-2xl sm:text-3xl font-mono font-semibold tabular-nums text-sky-600 dark:text-sky-400 mt-1">
                     {liveSessions.length}
                   </div>
                 </div>
@@ -2339,11 +2340,11 @@ function FrostQuizApp() {
                             </div>
                           </div>
 
-                          <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 shrink-0">
                             <button
                               type="button"
                               onClick={() => copyQuizQuickLink(qz)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 fq-frost-soft rounded-lg hover:bg-white/80 dark:hover:bg-slate-800"
+                              className="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 sm:py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 fq-frost-soft rounded-xl sm:rounded-lg hover:bg-white/80 dark:hover:bg-slate-800 transition-colors"
                             >
                               {copiedQuizId === qz.id ? (
                                 <Check className="w-3.5 h-3.5 text-emerald-600" />
@@ -2355,7 +2356,7 @@ function FrostQuizApp() {
                             <button
                               type="button"
                               onClick={() => setPreviewExamQuiz(qz)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 fq-frost-soft rounded-lg hover:bg-white/80 dark:hover:bg-slate-800"
+                              className="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 sm:py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 fq-frost-soft rounded-xl sm:rounded-lg hover:bg-white/80 dark:hover:bg-slate-800 transition-colors"
                             >
                               <ExternalLink className="w-3.5 h-3.5" />
                               Open Exam
@@ -2366,7 +2367,7 @@ function FrostQuizApp() {
                                 setEditingQuiz(qz);
                                 setActiveTab('builder');
                               }}
-                              className="px-2.5 py-1.5 text-xs font-medium text-sky-700 dark:text-sky-200 bg-sky-500/12 dark:bg-sky-400/15 rounded-lg hover:bg-sky-500/20"
+                              className="inline-flex items-center justify-center px-2.5 py-2 sm:py-1.5 text-xs font-medium text-sky-700 dark:text-sky-200 bg-sky-500/12 dark:bg-sky-400/15 border border-sky-500/20 rounded-xl sm:rounded-lg hover:bg-sky-500/20 transition-colors"
                             >
                               Edit &amp; Config
                             </button>
@@ -2376,7 +2377,7 @@ function FrostQuizApp() {
                                 setAnalyticsQuizId(qz.id);
                                 setActiveTab('analytics');
                               }}
-                              className="px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 fq-frost-soft rounded-lg hover:bg-white/80 dark:hover:bg-slate-800"
+                              className="inline-flex items-center justify-center px-2.5 py-2 sm:py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 fq-frost-soft rounded-xl sm:rounded-lg hover:bg-white/80 dark:hover:bg-slate-800 transition-colors"
                             >
                               Analytics
                             </button>
@@ -2608,6 +2609,64 @@ function FrostQuizApp() {
             />
           )}
         </main>
+
+        {/* Mobile Frosted Bottom Navigation Bar (5 crisp items for >=320px viewports) */}
+        <nav
+          aria-label="Mobile Bottom Navigation"
+          className="fixed bottom-0 left-0 right-0 z-30 lg:hidden fq-frost-bar border-t border-slate-200/75 dark:border-slate-800/75 px-1 pt-1.5 grid grid-cols-5 items-center safe-bottom"
+        >
+          {navItems.slice(0, 4).map((item) => {
+            const active = activeTab === item.id;
+            const shortLabel =
+              item.id === 'dashboard'
+                ? 'Home'
+                : item.id === 'quizzes'
+                ? 'Quizzes'
+                : item.id === 'builder'
+                ? 'Builder'
+                : 'Frost AI';
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => selectNavTab(item.id)}
+                className={`flex flex-col items-center justify-center min-h-[44px] px-1 py-0.5 rounded-xl text-[10px] font-medium transition-colors ${
+                  active
+                    ? 'text-sky-600 dark:text-sky-400 font-semibold'
+                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                }`}
+              >
+                <div className="relative">
+                  {item.icon}
+                  {typeof item.badge === 'number' && item.badge > 0 && (
+                    <span className="absolute -top-1.5 -right-2.5 px-1 min-w-[14px] h-[14px] flex items-center justify-center rounded-full text-[9px] font-mono font-bold bg-sky-600 text-white">
+                      {item.badge > 99 ? '99+' : item.badge}
+                    </span>
+                  )}
+                </div>
+                <span className="truncate max-w-full mt-0.5 leading-tight">{shortLabel}</span>
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            onClick={() => setMobileNavOpen(true)}
+            aria-label="Open full workspace navigation"
+            className={`flex flex-col items-center justify-center min-h-[44px] px-1 py-0.5 rounded-xl text-[10px] font-medium transition-colors ${
+              activeTab === 'proctoring' || activeTab === 'analytics' || activeTab === 'admin'
+                ? 'text-sky-600 dark:text-sky-400 font-semibold'
+                : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+            }`}
+          >
+            <div className="relative">
+              <Menu className="w-4 h-4" />
+              {liveSessions.length > 0 && (
+                <span className="absolute -top-1 -right-1.5 w-2 h-2 rounded-full bg-emerald-500" />
+              )}
+            </div>
+            <span className="mt-0.5 leading-tight">More</span>
+          </button>
+        </nav>
       </div>
     </div>
   );

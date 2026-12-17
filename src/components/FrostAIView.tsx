@@ -42,6 +42,7 @@ import {
   Check,
   Sigma,
   Zap,
+  History,
 } from 'lucide-react';
 
 interface FrostAIViewProps {
@@ -118,6 +119,7 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
   const [mode, setMode] = useState<'chat' | 'quiz_generator'>('chat');
   const [selectedModel, setSelectedModel] = useState<FrostModelId>('cool-2.0');
   const [showPlanMatrix, setShowPlanMatrix] = useState(false);
+  const [mobileHistoryOpen, setMobileHistoryOpen] = useState(false);
   const [usage, setUsage] = useState<Record<FrostModelId, ModelUsageEntry>>(() =>
     buildInitialUsage(userPlan, isAdmin)
   );
@@ -656,30 +658,32 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
             </div>
           </div>
 
-          <div className="fq-frost-soft inline-flex flex-wrap items-center gap-1 p-1 rounded-xl self-start lg:self-auto">
+          <div className="fq-frost-soft grid grid-cols-2 lg:inline-flex items-center gap-1 p-1 rounded-xl w-full lg:w-auto">
             <button
               type="button"
               onClick={() => setMode('chat')}
-              className={`inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap ${
+              className={`inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3.5 py-2 sm:py-1.5 min-h-[38px] text-xs font-medium rounded-lg transition-colors whitespace-nowrap ${
                 mode === 'chat'
                   ? 'bg-white dark:bg-slate-800/90 text-slate-900 dark:text-white shadow-sm'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
-              <MessageSquare className="w-3.5 h-3.5" />
-              Frost Chat &amp; Daily Solutions
+              <MessageSquare className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline">Frost Chat &amp; Daily Solutions</span>
+              <span className="sm:hidden">Frost Chat</span>
             </button>
             <button
               type="button"
               onClick={() => setMode('quiz_generator')}
-              className={`inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap ${
+              className={`inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3.5 py-2 sm:py-1.5 min-h-[38px] text-xs font-medium rounded-lg transition-colors whitespace-nowrap ${
                 mode === 'quiz_generator'
                   ? 'bg-white dark:bg-slate-800/90 text-slate-900 dark:text-white shadow-sm'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
-              <FileQuestion className="w-3.5 h-3.5" />
-              AI Quiz Creator (Up to 60 Qs)
+              <FileQuestion className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline">AI Quiz Creator (Up to 60 Qs)</span>
+              <span className="sm:hidden">Quiz Creator</span>
             </button>
           </div>
         </div>
@@ -725,7 +729,7 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
         )}
 
         {/* 4 Frost AI Models */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+        <div className="grid grid-cols-2 xl:grid-cols-4 gap-2 sm:gap-3">
           {ORDERED_MODEL_IDS.map((id) => {
             const m = FROST_MODEL_DEFINITIONS[id];
             const active = selectedModel === id;
@@ -737,49 +741,49 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
                 key={id}
                 type="button"
                 onClick={() => setSelectedModel(id)}
-                className={`text-left p-3.5 rounded-xl border transition-colors space-y-1.5 ${
+                className={`text-left p-2.5 sm:p-3.5 rounded-xl border transition-all space-y-1 sm:space-y-1.5 min-w-0 ${
                   active
                     ? isSubZero && !isOnline
                       ? 'border-emerald-500 bg-emerald-50/80 dark:bg-emerald-950/45 ring-1 ring-emerald-500/35'
-                      : 'border-sky-500/80 bg-sky-50/75 dark:bg-sky-950/45 ring-1 ring-sky-500/25'
+                      : 'border-sky-500/80 bg-sky-50/75 dark:bg-sky-950/45 ring-1 ring-sky-500/25 shadow-xs'
                     : isSubZero && !isOnline
                     ? 'border-emerald-300/80 dark:border-emerald-800/60 bg-emerald-50/40 dark:bg-emerald-950/20'
                     : 'border-slate-200/80 dark:border-slate-800/70 bg-white/45 dark:bg-slate-950/35 hover:bg-white/75 dark:hover:bg-slate-900/60'
                 }`}
               >
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 sm:gap-2 min-w-0">
                   <div className="flex items-center gap-1.5 min-w-0">
-                    <span className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                    <span className="text-xs sm:text-sm font-semibold text-slate-900 dark:text-white truncate">
                       {m.name}
                     </span>
                     {isSubZero ? (
-                      <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded bg-emerald-600 text-white shrink-0 inline-flex items-center gap-0.5">
+                      <span className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400 shrink-0 inline-flex items-center gap-0.5">
                         <Zap className="w-2.5 h-2.5" />
-                        Works Offline
+                        <span className="hidden sm:inline">Offline</span>
                       </span>
                     ) : m.badge ? (
-                      <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded bg-sky-600 text-white shrink-0">
-                        {m.badge}
+                      <span className="hidden sm:inline text-[10px] font-semibold text-sky-700 dark:text-sky-300 shrink-0">
+                        · {m.badge}
                       </span>
                     ) : null}
                   </div>
                   {modelUnlimited ? (
-                    <span className="inline-flex items-center gap-1 text-[11px] font-mono font-semibold text-emerald-600 dark:text-emerald-400 shrink-0">
+                    <span className="inline-flex items-center gap-1 text-[10px] sm:text-[11px] font-mono font-semibold text-emerald-600 dark:text-emerald-400 shrink-0">
                       <InfinityIcon className="w-3 h-3" />
                       Unlimited
                     </span>
                   ) : (
                     modelUse && (
-                      <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 shrink-0">
+                      <span className="text-[10px] sm:text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 shrink-0">
                         {modelUse.usedRequestsToday}/{modelUse.dailyRequestLimit} req
                       </span>
                     )
                   )}
                 </div>
-                <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-2">{m.summary}</p>
-                <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400 font-mono">
-                  <span>Up to {modelUse?.maxQuizQuestions ?? 60} Qs</span>
-                  <span>
+                <p className="hidden sm:line-clamp-2 text-xs text-slate-600 dark:text-slate-300">{m.summary}</p>
+                <div className="flex items-center justify-between gap-1.5 text-[10px] sm:text-[11px] text-slate-500 dark:text-slate-400 font-mono">
+                  <span className="truncate">Up to {modelUse?.maxQuizQuestions ?? 60} Qs</span>
+                  <span className="shrink-0 hidden sm:inline">
                     {modelUnlimited
                       ? '∞ imgs/day'
                       : `${modelUse?.usedToday ?? 0}/${modelUse?.dailyLimit ?? 10} imgs`}
@@ -793,30 +797,41 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
 
       {/* MODE 1: CHAT & DAILY LIFE ASSISTANT WITH HISTORY */}
       {mode === 'chat' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* History Sidebar */}
-          <div className="lg:col-span-3 fq-frost rounded-2xl overflow-hidden">
-            <div className="p-3.5 border-b border-slate-200/60 dark:border-slate-800/70 flex items-center justify-between">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 lg:gap-6 items-start">
+          {/* History Sidebar (Desktop always visible; Mobile collapsible drawer) */}
+          <div className={`lg:col-span-3 fq-frost rounded-2xl overflow-hidden ${mobileHistoryOpen ? 'block' : 'hidden lg:block'}`}>
+            <div className="p-3.5 border-b border-slate-200/60 dark:border-slate-800/70 flex items-center justify-between gap-2">
               <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
                 Frost AI History ({threads.length})
               </span>
-              <button
-                type="button"
-                onClick={async () => {
-                  setChatError(null);
-                  try {
-                    await onCreateThread(selectedModel);
-                  } catch (err: any) {
-                    setChatError(err?.message || 'Unable to start a new conversation.');
-                  }
-                }}
-                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-white bg-sky-600 hover:bg-sky-700 rounded-lg whitespace-nowrap shrink-0"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                New Chat
-              </button>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setChatError(null);
+                    try {
+                      await onCreateThread(selectedModel);
+                      setMobileHistoryOpen(false);
+                    } catch (err: any) {
+                      setChatError(err?.message || 'Unable to start a new conversation.');
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-white bg-sky-600 hover:bg-sky-700 rounded-lg whitespace-nowrap shrink-0"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  New Chat
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMobileHistoryOpen(false)}
+                  aria-label="Close chat history"
+                  className="lg:hidden p-1.5 text-slate-500 hover:text-slate-900 dark:hover:text-white rounded-lg"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
-            <div className="divide-y divide-slate-200/50 dark:divide-slate-800/60 max-h-48 lg:max-h-[540px] overflow-y-auto">
+            <div className="divide-y divide-slate-200/50 dark:divide-slate-800/60 max-h-60 lg:max-h-[540px] overflow-y-auto">
               {threads.length === 0 ? (
                 <div className="p-5 text-xs text-slate-500 dark:text-slate-400 text-center">
                   Start a conversation to save your Frost AI history.
@@ -827,7 +842,10 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
                   return (
                     <div
                       key={t.id}
-                      onClick={() => onSelectThread(t.id)}
+                      onClick={() => {
+                        onSelectThread(t.id);
+                        setMobileHistoryOpen(false);
+                      }}
                       className={`p-3 cursor-pointer flex items-center justify-between gap-2 transition-colors ${
                         active
                           ? 'bg-sky-500/10 dark:bg-sky-500/15'
@@ -853,7 +871,7 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
                             setChatError(err?.message || 'Unable to delete conversation.');
                           }
                         }}
-                        className="p-1 text-slate-400 hover:text-red-600 shrink-0"
+                        className="p-1.5 text-slate-400 hover:text-red-600 shrink-0"
                         title="Delete chat"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -866,8 +884,37 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
           </div>
 
           {/* Chat Workspace */}
-          <div className="lg:col-span-9 fq-frost rounded-2xl flex flex-col h-[500px] sm:h-[620px] overflow-hidden">
-            <div className="flex-1 overflow-y-auto p-3.5 sm:p-6 space-y-5">
+          <div className="lg:col-span-9 fq-frost rounded-2xl flex flex-col h-[calc(100dvh-310px)] min-h-[420px] max-h-[680px] lg:h-[620px] overflow-hidden min-w-0">
+            {/* Mobile Compact Thread Bar */}
+            <div className="lg:hidden px-3 py-2 border-b border-slate-200/60 dark:border-slate-800/70 flex items-center justify-between gap-2 bg-white/40 dark:bg-slate-950/35">
+              <button
+                type="button"
+                onClick={() => setMobileHistoryOpen((v) => !v)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-[36px] text-xs font-medium text-slate-700 dark:text-slate-200 fq-frost-soft rounded-lg truncate max-w-[68%]"
+              >
+                <History className="w-3.5 h-3.5 shrink-0 text-sky-600 dark:text-sky-400" />
+                <span className="truncate">
+                  {mobileHistoryOpen ? 'Hide History' : `History (${threads.length})`}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  setChatError(null);
+                  try {
+                    await onCreateThread(selectedModel);
+                    setMobileHistoryOpen(false);
+                  } catch (err: any) {
+                    setChatError(err?.message || 'Unable to start a new conversation.');
+                  }
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[36px] text-xs font-medium text-white bg-sky-600 hover:bg-sky-700 rounded-lg whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                New
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-3 sm:p-6 space-y-4 sm:space-y-5">
               {!activeThread || activeThread.messages.length === 0 ? (
                 <div className="h-full flex flex-col items-center justify-center text-center max-w-md mx-auto space-y-4">
                   <div className="w-12 h-12 rounded-2xl bg-sky-500/15 text-sky-600 dark:text-sky-400 flex items-center justify-center">
@@ -906,7 +953,7 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
                     className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}
                   >
                     <div
-                      className={`max-w-[85%] rounded-2xl px-4 py-3 space-y-2.5 text-sm leading-relaxed ${
+                      className={`max-w-[92%] sm:max-w-[85%] min-w-0 rounded-2xl px-3.5 sm:px-4 py-2.5 sm:py-3 space-y-2 text-sm leading-relaxed ${
                         m.role === 'user'
                           ? 'bg-sky-600 text-white shadow-sm shadow-sky-600/20'
                           : 'fq-frost-soft text-slate-800 dark:text-slate-100'
@@ -1005,7 +1052,7 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
             {/* Chat Input Form */}
             <form
               onSubmit={handleSendChat}
-              className="p-4 border-t border-slate-200/60 dark:border-slate-800/70 space-y-3 bg-white/45 dark:bg-slate-950/45"
+              className="p-2.5 sm:p-4 border-t border-slate-200/60 dark:border-slate-800/70 space-y-2.5 bg-white/45 dark:bg-slate-950/45"
             >
               {chatImages.length > 0 && (
                 <div className="flex flex-wrap gap-2">
@@ -1067,8 +1114,9 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
                         : 'bg-white/75 dark:bg-slate-900/65 text-slate-600 dark:text-slate-300 border-slate-200/80 dark:border-slate-700/70'
                     }`}
                   >
-                    <Wand2 className="w-3.5 h-3.5" />
-                    Create Image
+                    <Wand2 className="w-3.5 h-3.5 shrink-0" />
+                    <span className="hidden sm:inline">Create Image</span>
+                    <span className="sm:hidden">Image</span>
                     {isAdmin || currentUsage?.unlimited || currentUsage?.dailyLimit === -1 ? (
                       <span className="font-mono text-[10px] opacity-85">(∞)</span>
                     ) : (
@@ -1152,7 +1200,7 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
             </div>
 
             <div className="space-y-2">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
                   Images to Questions (Upload Textbook Pages, Diagrams, Notes)
                 </label>
@@ -1357,7 +1405,7 @@ export const FrostAIView: React.FC<FrostAIViewProps> = ({
                       {generatedDraft.questions.length} generated questions ready to import
                     </p>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     {hasActiveQuiz && (
                       <button
                         type="button"

@@ -48,17 +48,17 @@ export const QuestionInteractive: React.FC<QuestionInteractiveProps> = ({
     const yGap = config.compactOptionSpacing ? 'gap-y-2' : 'gap-y-3.5';
     switch (layout) {
       case 'horizontal':
-        return `flex flex-wrap items-center gap-x-8 ${yGap}${isCentered ? ' justify-center' : ''}`;
+        return `flex flex-wrap items-center gap-x-3 sm:gap-x-6 ${yGap}${isCentered ? ' justify-center' : ''}`;
       case 'aligned':
       case 'grid_2':
-        return `grid grid-cols-1 sm:grid-cols-2 gap-x-8 ${yGap} items-start${isCentered ? ' justify-items-center' : ''}`;
+        return `grid grid-cols-1 sm:grid-cols-2 gap-x-4 sm:gap-x-6 ${yGap} items-stretch${isCentered ? ' justify-items-center' : ''}`;
       case 'grid_3':
-        return `grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-8 ${yGap} items-start${isCentered ? ' justify-items-center' : ''}`;
+        return `grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-4 sm:gap-x-6 ${yGap} items-stretch${isCentered ? ' justify-items-center' : ''}`;
       case 'grid_4':
-        return `grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-x-8 ${yGap} items-start${isCentered ? ' justify-items-center' : ''}`;
+        return `grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-x-4 sm:gap-x-6 ${yGap} items-stretch${isCentered ? ' justify-items-center' : ''}`;
       case 'vertical':
       default:
-        return `flex flex-col ${config.compactOptionSpacing ? 'gap-2' : 'gap-3.5'}${isCentered ? ' items-center' : ''}`;
+        return `flex flex-col ${config.compactOptionSpacing ? 'gap-2' : 'gap-3'}${isCentered ? ' items-center' : ''}`;
     }
   };
 
@@ -166,9 +166,11 @@ export const QuestionInteractive: React.FC<QuestionInteractiveProps> = ({
               key={opt.id}
               className={`group ${
                 isHorizontal ? 'inline-flex' : 'flex'
-              } items-start gap-3 py-1.5 px-0.5 cursor-pointer select-none transition-colors ${
-                disabled ? 'opacity-70 cursor-not-allowed' : ''
-              }`}
+              } items-center gap-3 p-3 sm:p-3.5 min-h-[46px] rounded-xl border cursor-pointer select-none transition-all ${
+                checked
+                  ? 'border-sky-500/80 bg-sky-50/70 dark:bg-sky-950/30 shadow-xs'
+                  : 'border-slate-200/80 dark:border-slate-800/80 bg-white/40 dark:bg-slate-900/30 hover:border-slate-300 dark:hover:border-slate-700 hover:bg-white/70 dark:hover:bg-slate-900/50'
+              } ${disabled ? 'opacity-70 cursor-not-allowed' : ''}`}
             >
               <input
                 type="radio"
@@ -176,7 +178,7 @@ export const QuestionInteractive: React.FC<QuestionInteractiveProps> = ({
                 checked={checked}
                 disabled={disabled}
                 onChange={() => onChange(opt.id)}
-                className="fq-radio mt-0.5 shrink-0"
+                className="fq-radio shrink-0"
               />
               <div
                 className={`fq-rich-content text-sm leading-relaxed flex-1 min-w-0 transition-colors ${
@@ -214,16 +216,18 @@ export const QuestionInteractive: React.FC<QuestionInteractiveProps> = ({
               key={opt.id}
               className={`group ${
                 isHorizontal ? 'inline-flex' : 'flex'
-              } items-start gap-3 py-1.5 px-0.5 cursor-pointer select-none transition-colors ${
-                disabled ? 'opacity-70 cursor-not-allowed' : ''
-              }`}
+              } items-center gap-3 p-3 sm:p-3.5 min-h-[46px] rounded-xl border cursor-pointer select-none transition-all ${
+                checked
+                  ? 'border-sky-500/80 bg-sky-50/70 dark:bg-sky-950/30 shadow-xs'
+                  : 'border-slate-200/80 dark:border-slate-800/80 bg-white/40 dark:bg-slate-900/30 hover:border-slate-300 dark:hover:border-slate-700 hover:bg-white/70 dark:hover:bg-slate-900/50'
+              } ${disabled ? 'opacity-70 cursor-not-allowed' : ''}`}
             >
               <input
                 type="checkbox"
                 checked={checked}
                 disabled={disabled}
                 onChange={() => toggle(opt.id)}
-                className="fq-checkbox mt-0.5 shrink-0"
+                className="fq-checkbox shrink-0"
               />
               <div
                 className={`fq-rich-content text-sm leading-relaxed flex-1 min-w-0 transition-colors ${
@@ -247,7 +251,7 @@ export const QuestionInteractive: React.FC<QuestionInteractiveProps> = ({
         disabled={disabled}
         value={value || ''}
         onChange={(e) => onChange(e.target.value)}
-        className={`w-full max-w-md px-3.5 py-2.5 text-sm bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-600/30 ${
+        className={`w-full max-w-md min-h-[44px] px-3.5 py-2.5 text-sm bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl focus:outline-none focus:ring-2 focus:ring-sky-600/30 ${
           isCentered ? 'mx-auto text-center' : ''
         }`}
       >
@@ -273,28 +277,33 @@ export const QuestionInteractive: React.FC<QuestionInteractiveProps> = ({
               key={opt.id}
               className={`group ${
                 isHorizontal ? 'inline-flex' : 'flex'
-              } items-start gap-3 py-1.5 px-0.5 cursor-pointer select-none transition-colors ${
-                disabled ? 'opacity-70 cursor-not-allowed' : ''
-              }`}
+              } flex-col sm:flex-row items-start gap-3.5 p-3 sm:p-3.5 rounded-xl border cursor-pointer select-none transition-all ${
+                checked
+                  ? 'border-sky-500/80 bg-sky-50/70 dark:bg-sky-950/30 shadow-xs'
+                  : 'border-slate-200/80 dark:border-slate-800/80 bg-white/40 dark:bg-slate-900/30 hover:border-slate-300 dark:hover:border-slate-700 hover:bg-white/70 dark:hover:bg-slate-900/50'
+              } ${disabled ? 'opacity-70 cursor-not-allowed' : ''}`}
             >
-              <input
-                type="radio"
-                name={`q-${question.id}`}
-                checked={checked}
-                disabled={disabled}
-                onChange={() => onChange(opt.id)}
-                className="fq-radio mt-0.5 shrink-0"
-              />
-              <div className="flex flex-col gap-2 flex-1 min-w-0">
+              <div className="flex items-center gap-2 w-full sm:w-auto">
+                <input
+                  type="radio"
+                  name={`q-${question.id}`}
+                  checked={checked}
+                  disabled={disabled}
+                  onChange={() => onChange(opt.id)}
+                  className="fq-radio shrink-0"
+                />
+                <span className="sm:hidden text-xs font-semibold text-slate-500">Select Image</span>
+              </div>
+              <div className="flex flex-col gap-2 flex-1 min-w-0 w-full">
                 {opt.imageUrl ? (
                   <img
                     src={opt.imageUrl}
                     alt="Option visual"
                     referrerPolicy="no-referrer"
-                    className="w-44 h-28 object-cover rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800"
+                    className="w-full sm:w-44 h-32 sm:h-28 object-cover rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800"
                   />
                 ) : (
-                  <div className="w-44 h-20 bg-slate-100 dark:bg-slate-800 rounded-lg flex items-center justify-center text-xs text-slate-400">
+                  <div className="w-full sm:w-44 h-24 bg-slate-100 dark:bg-slate-800 rounded-lg flex items-center justify-center text-xs text-slate-400">
                     Visual Choice
                   </div>
                 )}
@@ -331,7 +340,7 @@ export const QuestionInteractive: React.FC<QuestionInteractiveProps> = ({
                   backgroundColor: active ? choiceColor : undefined,
                   borderColor: active ? choiceColor : undefined,
                 }}
-                className={`flex-1 min-w-[36px] min-h-[40px] py-2 px-1 text-sm font-mono tabular-nums font-medium rounded-lg border transition-colors ${
+                className={`flex-1 min-w-[38px] min-h-[44px] py-2 px-1 text-sm font-mono tabular-nums font-medium rounded-xl border transition-colors ${
                   active
                     ? 'text-white'
                     : 'border-slate-200 dark:border-slate-700 hover:border-slate-400'
@@ -599,24 +608,24 @@ export const QuestionInteractive: React.FC<QuestionInteractiveProps> = ({
                 dangerouslySetInnerHTML={{ __html: renderRichHtmlWithMath(opt.html) }}
               />
               {!disabled && (
-                <div className="flex items-center gap-1 shrink-0">
+                <div className="flex items-center gap-1.5 shrink-0">
                   <button
                     type="button"
                     disabled={idx === 0}
                     onClick={() => move(idx, -1)}
-                    className="p-1.5 rounded border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30"
+                    className="min-w-[40px] min-h-[44px] flex items-center justify-center p-2 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 transition-colors"
                     title="Move up"
                   >
-                    <ArrowUp className="w-3.5 h-3.5" />
+                    <ArrowUp className="w-4 h-4" />
                   </button>
                   <button
                     type="button"
                     disabled={idx === currentOrder.length - 1}
                     onClick={() => move(idx, 1)}
-                    className="p-1.5 rounded border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30"
+                    className="min-w-[40px] min-h-[44px] flex items-center justify-center p-2 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 transition-colors"
                     title="Move down"
                   >
-                    <ArrowDown className="w-3.5 h-3.5" />
+                    <ArrowDown className="w-4 h-4" />
                   </button>
                 </div>
               )}
@@ -680,8 +689,8 @@ export const QuestionInteractive: React.FC<QuestionInteractiveProps> = ({
     };
 
     return (
-      <div className="overflow-x-auto" style={choiceStyleVars}>
-        <table className="w-full text-sm border-collapse border border-slate-200 dark:border-slate-700">
+      <div className="overflow-x-auto rounded-xl border border-slate-200/80 dark:border-slate-700" style={choiceStyleVars}>
+        <table className="w-full min-w-[420px] text-sm border-collapse">
           <thead>
             <tr className="bg-slate-50 dark:bg-slate-800/70">
               <th className="p-3 text-left font-medium border-b border-slate-200 dark:border-slate-700">
@@ -787,16 +796,16 @@ export const QuestionInteractive: React.FC<QuestionInteractiveProps> = ({
               ? 'e.g. x² + 2x - 3 = 0'
               : 'e.g. 2H₂ + O₂ → 2H₂O'
           }
-          className="w-full px-3.5 py-2.5 text-sm font-mono bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-600/30"
+          className="w-full min-h-[44px] px-3.5 py-2.5 text-sm font-mono bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl focus:outline-none focus:ring-2 focus:ring-sky-600/30"
         />
         {!disabled && (
-          <div className="flex flex-wrap gap-1.5">
+          <div className="flex flex-wrap gap-1.5 pt-1">
             {symbols.map((sym) => (
               <button
                 key={sym}
                 type="button"
                 onClick={() => onChange(strVal + sym)}
-                className="px-2.5 py-1 text-xs font-mono bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded border border-slate-200 dark:border-slate-700"
+                className="min-h-[44px] min-w-[42px] px-2.5 py-1.5 text-sm font-mono flex items-center justify-center bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 active:scale-95 rounded-lg border border-slate-200/80 dark:border-slate-700 transition-all"
               >
                 {sym}
               </button>

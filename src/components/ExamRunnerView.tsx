@@ -256,6 +256,7 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
   const [audioTranscripts, setAudioTranscripts] = useState<AudioTranscriptEntry[]>([]);
   const [evidenceUrls, setEvidenceUrls] = useState<EvidenceSnapshotRef[]>([]);
   const [liveBanner, setLiveBanner] = useState<string | null>(null);
+  const [proctorFeedMinimized, setProctorFeedMinimized] = useState(false);
 
   const faceCheckCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const faceDetectorRef = useRef<any>(null);
@@ -2580,19 +2581,20 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
         {/* Sticky Exam Header */}
         <header
           style={{ backgroundColor: config.cardSurfaceColor }}
-          className={`sticky top-0 z-30 backdrop-blur-md px-3.5 sm:px-6 py-2.5 sm:py-3.5 shadow-xs ${
+          className={`sticky top-0 z-30 backdrop-blur-md px-3 sm:px-6 py-2 sm:py-3 shadow-xs ${
             config.enableHighContrastMode
               ? 'border-b-2 border-slate-900 dark:border-white'
               : 'border-b border-slate-200/70'
           }`}
         >
-          <div className="max-w-4xl mx-auto flex flex-wrap items-center justify-between gap-2.5 sm:gap-4">
-            <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 max-w-full sm:max-w-[45%]">
+          <div className="max-w-4xl mx-auto flex flex-wrap items-center justify-between gap-2 sm:gap-4">
+            <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1 sm:flex-initial sm:max-w-[45%]">
               <FrostLogo size="xs" showWordmark={false} />
               <div className="min-w-0">
-                <h1 className="text-sm sm:text-base font-semibold truncate">{quiz.title}</h1>
-                <div className="text-[11px] sm:text-xs opacity-70 truncate">
-                  {candidateName} &middot; {answeredCount}/{activeQuestions.length} answered
+                <h1 className="text-xs sm:text-base font-semibold truncate">{quiz.title}</h1>
+                <div className="text-[10px] sm:text-xs opacity-70 truncate">
+                  <span className="hidden sm:inline">{candidateName} &middot; </span>
+                  {answeredCount}/{activeQuestions.length} answered
                 </div>
               </div>
             </div>
@@ -2693,7 +2695,7 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
 
         {/* Live Offline / Warning / Fullscreen Prompt Banner */}
         {((!isOnline && !allowOffline) || liveBanner || examLockedMessage || (config.proctoringEnabled && config.detectFullscreenExit && !isFullscreen)) && (
-          <div className="sticky top-[60px] z-30 bg-red-600 text-white px-4 py-2 text-xs font-medium text-center flex flex-wrap items-center justify-center gap-2 shadow-md">
+          <div className="sticky top-[52px] sm:top-[60px] z-30 bg-red-600 text-white px-3.5 py-2 text-xs font-medium text-center flex flex-wrap items-center justify-center gap-2 shadow-md">
             {!isOnline && !allowOffline ? <WifiOff className="w-4 h-4 shrink-0" /> : <AlertTriangle className="w-4 h-4 shrink-0" />}
             <span>
               {!isOnline && !allowOffline
@@ -2731,9 +2733,9 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
           </div>
         )}
 
-        {/* Offscreen-Decoded Screen Capture Video + Compact Self-View Proctor Feed (z-50 so visible during strict pause overlay) */}
+        {/* Offscreen-Decoded Screen Capture Video + Collapsible Self-View Proctor Feed */}
         {config.proctoringEnabled && (
-          <div className="fixed bottom-3 right-3 sm:bottom-4 sm:right-4 z-50 flex items-end gap-2">
+          <div className="fixed bottom-3 right-3 sm:bottom-4 sm:right-4 z-50 flex flex-col items-end gap-1.5">
             <video
               ref={screenVideoRef}
               autoPlay
@@ -2742,10 +2744,30 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
               onLoadedData={pushLiveFrameNow}
               className="fixed -left-[9999px] top-0 w-64 h-40 pointer-events-none"
             />
+            {proctorFeedMinimized && (
+              <button
+                type="button"
+                onClick={() => setProctorFeedMinimized(false)}
+                className={`inline-flex items-center gap-1.5 px-3 py-2 min-h-[38px] rounded-xl text-[11px] font-medium shadow-lg backdrop-blur-md border ${
+                  faceReady && !faceInFrame
+                    ? 'bg-red-600 text-white border-red-400 animate-pulse'
+                    : 'bg-slate-900/92 text-slate-100 border-white/20'
+                }`}
+              >
+                <span className={`w-2 h-2 rounded-full shrink-0 ${faceReady && faceInFrame ? 'bg-emerald-400' : 'bg-red-400'}`} />
+                <span className="whitespace-nowrap">{faceReady && faceInFrame ? 'Proctor Active' : 'Face Alert'}</span>
+                <span className="text-[10px] opacity-75 whitespace-nowrap">Show</span>
+              </button>
+            )}
             <div
-              className={`w-32 sm:w-40 rounded-xl overflow-hidden border bg-slate-900 shadow-lg transition-colors ${
-                faceReady && !faceInFrame ? 'border-red-500 ring-2 ring-red-500/40' : 'border-slate-300/80'
-              }`}
+              aria-hidden={proctorFeedMinimized}
+              className={
+                proctorFeedMinimized
+                  ? 'fixed -left-[9999px] top-0 w-32 h-20 opacity-0 pointer-events-none'
+                  : `w-32 sm:w-40 rounded-xl overflow-hidden border bg-slate-900 shadow-xl transition-colors ${
+                      faceReady && !faceInFrame ? 'border-red-500 ring-2 ring-red-500/40' : 'border-slate-300/80 dark:border-slate-700'
+                    }`
+              }
             >
               <div className="relative">
                 <video
@@ -2765,6 +2787,15 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
                     {faceInFrame ? (rtcFaceLive ? 'LIVE' : 'In Frame') : 'Left Frame!'}
                   </span>
                 )}
+                <button
+                  type="button"
+                  onClick={() => setProctorFeedMinimized(true)}
+                  aria-label="Minimize proctor camera view"
+                  className="absolute top-1 right-1 w-5 h-5 flex items-center justify-center rounded bg-black/65 text-white hover:bg-black/90 text-xs leading-none"
+                  title="Minimize proctor camera view"
+                >
+                  &minus;
+                </button>
               </div>
               <div className="px-2 py-1 text-[10px] text-slate-200 flex items-center justify-between gap-1 bg-slate-950/90">
                 <button
@@ -3001,18 +3032,19 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
             })}
 
             {/* Pagination Controls */}
-            <div className="flex items-center justify-between gap-2 pt-2">
+            <div className="flex items-center justify-between gap-2.5 pt-3 pb-4">
               <button
                 type="button"
                 disabled={currentPage === 0 || !config.allowBackNavigation || isStrictProctorPaused || Boolean(examLockedMessage)}
                 onClick={() => setCurrentPage((p) => Math.max(0, p - 1))}
-                className="inline-flex items-center gap-1.5 px-3.5 sm:px-4 min-h-[42px] py-2 text-xs font-medium border border-slate-300/80 rounded-lg disabled:opacity-40"
+                className="inline-flex items-center gap-1.5 px-3.5 sm:px-4 min-h-[44px] py-2 text-xs sm:text-sm font-medium border border-slate-300/80 dark:border-slate-700 rounded-xl disabled:opacity-40 transition-colors hover:bg-black/5 dark:hover:bg-white/5"
               >
                 <ArrowLeft className="w-4 h-4" />
-                Previous
+                <span className="hidden sm:inline">Previous</span>
+                <span className="sm:hidden">Prev</span>
               </button>
 
-              <span className="text-xs font-mono tabular-nums opacity-70">
+              <span className="text-xs font-mono tabular-nums opacity-75 font-medium px-2 py-1 bg-black/5 dark:bg-white/5 rounded-lg">
                 Page {currentPage + 1} of {Math.max(1, pages.length)}
               </span>
 
@@ -3022,9 +3054,9 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
                   disabled={isStrictProctorPaused || Boolean(examLockedMessage)}
                   onClick={handleNextPage}
                   style={{ backgroundColor: config.primaryAccentColor }}
-                  className="inline-flex items-center gap-1.5 px-4 min-h-[42px] py-2 text-xs font-semibold text-white rounded-lg disabled:opacity-40"
+                  className="inline-flex items-center gap-1.5 px-4 sm:px-5 min-h-[44px] py-2 text-xs sm:text-sm font-semibold text-white rounded-xl shadow-xs disabled:opacity-40 hover:opacity-95 transition-opacity"
                 >
-                  Next
+                  <span>Next</span>
                   <ArrowRight className="w-4 h-4" />
                 </button>
               ) : (
@@ -3033,7 +3065,7 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
                   disabled={submitting || (!isOnline && !allowOffline) || isStrictProctorPaused}
                   onClick={triggerSubmitFlow}
                   style={{ backgroundColor: config.primaryAccentColor }}
-                  className="inline-flex items-center gap-1.5 px-4 sm:px-5 min-h-[42px] py-2 text-xs font-semibold text-white rounded-lg disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 px-4 sm:px-5 min-h-[44px] py-2 text-xs sm:text-sm font-semibold text-white rounded-xl shadow-xs disabled:opacity-50 hover:opacity-95 transition-opacity"
                 >
                   <Send className="w-4 h-4" />
                   {!isOnline && !allowOffline
@@ -3374,13 +3406,13 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
                     : `${pct}%`}
                 </div>
               </div>
-              <div className="flex flex-wrap justify-center gap-4 pt-2 text-xs font-mono opacity-85">
+              <div className="flex flex-wrap justify-center gap-x-4 gap-y-1.5 pt-2 text-xs font-mono opacity-85">
                 {config.showGradeLetterOnScore && <span>Grade: {gradeLetter}</span>}
                 {config.showPercentileRankOnScore && <span>Mastery: {masteryBand}</span>}
                 {config.showPassFailVerdict && (
                   <span>Verdict: {finalSubmission.passed ? 'PASSED' : 'NOT PASSED'}</span>
                 )}
-                {config.showCertificateSerial && <span>ID: {finalSubmission.id}</span>}
+                {config.showCertificateSerial && <span className="break-all">ID: {finalSubmission.id}</span>}
               </div>
             </div>
           ) : config.scoreTemplate === 'radial_mastery' ? (
@@ -3543,9 +3575,9 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
                 style={{ borderColor: subtleThemeBorder, backgroundColor: hexToRgba(accentColor, 0.05) }}
                 className={`border divide-y text-xs ${radiusClass}`}
               >
-                <div className="px-4 py-2.5 flex justify-between gap-2" style={{ borderColor: subtleThemeBorder }}>
+                <div className="px-4 py-2.5 flex flex-col sm:flex-row sm:justify-between gap-1 sm:gap-2" style={{ borderColor: subtleThemeBorder }}>
                   <span className="opacity-70">Candidate</span>
-                  <span className="font-medium">{finalSubmission.candidateName} ({finalSubmission.candidateEmail})</span>
+                  <span className="font-medium break-words sm:text-right">{finalSubmission.candidateName} ({finalSubmission.candidateEmail})</span>
                 </div>
                 {config.showPointTotalOnScore !== false && (
                   <div className="px-4 py-2.5 flex justify-between gap-2" style={{ borderColor: subtleThemeBorder }}>
@@ -3582,7 +3614,7 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
                 {config.showCertificateSerial && (
                   <span
                     style={{ backgroundColor: accentSoftBg, color: accentColor, borderColor: accentSoftBorder }}
-                    className="px-2.5 py-1 rounded-md border text-[11px] font-mono"
+                    className="px-2.5 py-1 rounded-md border text-[11px] font-mono break-all"
                   >
                     ID: {finalSubmission.id}
                   </span>
@@ -3716,13 +3748,13 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
                 ? 'Queued offline — will deliver to creator analytics automatically when back online.'
                 : 'Results delivered immediately to quiz creator analytics.'}
             </div>
-            <div className="flex items-center gap-2.5">
+            <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
               {config.allowCandidateDownloadSummary && (
                 <button
                   type="button"
                   onClick={() => window.print()}
                   style={{ borderColor: subtleThemeBorder }}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium border rounded-lg hover:opacity-80"
+                  className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3.5 py-2 min-h-[44px] text-xs font-medium border rounded-xl hover:opacity-80"
                 >
                   <Printer className="w-3.5 h-3.5" />
                   Print Summary
@@ -3733,7 +3765,7 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
                   type="button"
                   onClick={onExit}
                   style={{ backgroundColor: accentColor, color: accentContrastText }}
-                  className="px-4 py-2 text-xs font-semibold rounded-lg hover:opacity-95"
+                  className="flex-1 sm:flex-none px-4 py-2 min-h-[44px] text-xs font-semibold rounded-xl hover:opacity-95"
                 >
                   Return to Dashboard
                 </button>

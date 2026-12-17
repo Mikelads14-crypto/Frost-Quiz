@@ -64,6 +64,7 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
   const [typeCategoryFilter, setTypeCategoryFilter] = useState<QuestionCategory | 'all'>('all');
   const [typeSearch, setTypeSearch] = useState('');
   const [copiedLink, setCopiedLink] = useState(false);
+  const [mobilePanel, setMobilePanel] = useState<'editor' | 'bank'>('editor');
 
   useEffect(() => {
     if (quiz.questions.length === 0) {
@@ -106,6 +107,7 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
     setSelectedQuestionId(q.id);
     setShowTypePicker(false);
     setActiveTab('questions');
+    setMobilePanel('editor');
   };
 
   const duplicateQuestion = (q: QuizQuestion) => {
@@ -325,8 +327,8 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
         )}
 
         {/* Sub-Navigation Tabs */}
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-200/60 dark:border-slate-800/70">
-          <div className="fq-frost-soft inline-flex flex-wrap items-center gap-1 p-1 rounded-xl">
+        <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-3 pt-3 border-t border-slate-200/60 dark:border-slate-800/70">
+          <div className="fq-frost-soft flex items-center gap-1 p-1 rounded-xl overflow-x-auto no-scrollbar max-w-full">
             <button
               type="button"
               onClick={() => setActiveTab('questions')}
@@ -366,7 +368,7 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
           </div>
 
           {/* Quick Inline Copy Link Control */}
-          <div className="flex items-center gap-2">
+          <div className="flex items-center justify-between sm:justify-start gap-2 w-full sm:w-auto">
             <div className="fq-frost-soft inline-flex items-center rounded-xl overflow-hidden">
               <button
                 type="button"
@@ -415,50 +417,82 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
 
       {/* TAB 1: QUESTIONS AUTHORING */}
       {activeTab === 'questions' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* Left Question Outline */}
-          <div className="lg:col-span-4 xl:col-span-3 fq-frost rounded-2xl overflow-hidden">
-            <div className="p-4 border-b border-slate-200/60 dark:border-slate-800/70 flex items-center justify-between gap-2">
-              <span className="text-sm font-semibold text-slate-900 dark:text-white">
-                Question Bank
-              </span>
-              <button
-                type="button"
-                onClick={() => setShowTypePicker(true)}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-white bg-sky-600 hover:bg-sky-700 rounded-lg whitespace-nowrap shrink-0"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                Add (40 Types)
-              </button>
-            </div>
+        <div className="space-y-4">
+          {/* Mobile Panel Toggle: Question Bank vs Question Editor */}
+          <div className="lg:hidden fq-frost-soft rounded-xl p-1 flex items-center justify-between gap-1">
+            <button
+              type="button"
+              onClick={() => setMobilePanel('bank')}
+              className={`flex-1 py-2 px-3 min-h-[38px] text-xs font-semibold rounded-lg transition-all ${
+                mobilePanel === 'bank'
+                  ? 'bg-sky-600 text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-white/50 dark:hover:bg-slate-800/50'
+              }`}
+            >
+              Question List ({quiz.questions.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setMobilePanel('editor')}
+              className={`flex-1 py-2 px-3 min-h-[38px] text-xs font-semibold rounded-lg transition-all ${
+                mobilePanel === 'editor'
+                  ? 'bg-sky-600 text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-white/50 dark:hover:bg-slate-800/50'
+              }`}
+            >
+              Question Editor {selectedQuestion ? `(Q${quiz.questions.findIndex((q) => q.id === selectedQuestion.id) + 1})` : ''}
+            </button>
+          </div>
 
-            <div className="divide-y divide-slate-200/50 dark:divide-slate-800/60 max-h-56 lg:max-h-[680px] overflow-y-auto">
-              {quiz.questions.length === 0 ? (
-                <div className="p-6 text-center space-y-3">
-                  <p className="text-sm text-slate-500 dark:text-slate-400">No questions added yet.</p>
-                  <button
-                    type="button"
-                    onClick={() => setShowTypePicker(true)}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-sky-600 rounded-xl"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    Choose from 40 Question Types
-                  </button>
-                </div>
-              ) : (
-                quiz.questions.map((q, idx) => {
-                  const active = selectedQuestion?.id === q.id;
-                  const typeDef = QUESTION_TYPE_MAP[q.type];
-                  return (
-                    <div
-                      key={q.id}
-                      onClick={() => setSelectedQuestionId(q.id)}
-                      className={`p-3.5 cursor-pointer transition-colors ${
-                        active
-                          ? 'bg-sky-500/10 dark:bg-sky-500/15'
-                          : 'hover:bg-white/60 dark:hover:bg-slate-800/45'
-                      }`}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            {/* Left Question Outline */}
+            <div className={`lg:col-span-4 xl:col-span-3 fq-frost rounded-2xl overflow-hidden ${
+              mobilePanel === 'editor' ? 'hidden lg:block' : 'block'
+            }`}>
+              <div className="p-4 border-b border-slate-200/60 dark:border-slate-800/70 flex items-center justify-between gap-2">
+                <span className="text-sm font-semibold text-slate-900 dark:text-white">
+                  Question Bank
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowTypePicker(true)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-white bg-sky-600 hover:bg-sky-700 rounded-lg whitespace-nowrap shrink-0"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Add (40 Types)
+                </button>
+              </div>
+
+              <div className="divide-y divide-slate-200/50 dark:divide-slate-800/60 max-h-72 lg:max-h-[680px] overflow-y-auto">
+                {quiz.questions.length === 0 ? (
+                  <div className="p-6 text-center space-y-3">
+                    <p className="text-sm text-slate-500 dark:text-slate-400">No questions added yet.</p>
+                    <button
+                      type="button"
+                      onClick={() => setShowTypePicker(true)}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-sky-600 rounded-xl"
                     >
+                      <Plus className="w-3.5 h-3.5" />
+                      Choose from 40 Question Types
+                    </button>
+                  </div>
+                ) : (
+                  quiz.questions.map((q, idx) => {
+                    const active = selectedQuestion?.id === q.id;
+                    const typeDef = QUESTION_TYPE_MAP[q.type];
+                    return (
+                      <div
+                        key={q.id}
+                        onClick={() => {
+                          setSelectedQuestionId(q.id);
+                          setMobilePanel('editor');
+                        }}
+                        className={`p-3.5 cursor-pointer transition-colors ${
+                          active
+                            ? 'bg-sky-500/10 dark:bg-sky-500/15'
+                            : 'hover:bg-white/60 dark:hover:bg-slate-800/45'
+                        }`}
+                      >
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0 flex-1 space-y-1">
                           <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
@@ -504,7 +538,14 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
           </div>
 
           {/* Right Active Question Editor */}
-          <div className="lg:col-span-8 xl:col-span-9">
+          <div className={`lg:col-span-8 xl:col-span-9 ${mobilePanel === 'bank' ? 'hidden lg:block' : 'block'}`}>
+            <button
+              type="button"
+              onClick={() => setMobilePanel('bank')}
+              className="lg:hidden inline-flex items-center gap-1.5 px-3 py-1.5 mb-3 text-xs font-medium text-sky-700 dark:text-sky-300 bg-sky-500/10 dark:bg-sky-400/15 border border-sky-500/25 rounded-lg"
+            >
+              <span>&larr; Switch to Question Bank ({quiz.questions.length})</span>
+            </button>
             {!selectedQuestion ? (
               <div className="fq-frost rounded-2xl p-12 text-center space-y-4">
                 <h3 className="text-base font-semibold text-slate-900 dark:text-white">
@@ -545,7 +586,7 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
                           section: selectedQuestion.section,
                         });
                       }}
-                      className="px-3 py-1.5 text-xs font-medium bg-white/75 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-700/70 rounded-xl"
+                      className="w-full sm:w-auto min-h-[38px] px-3 py-1.5 text-xs font-medium bg-white/75 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-700/70 rounded-xl"
                     >
                       {QUESTION_CATEGORIES.map((cat) => (
                         <optgroup key={cat.id} label={cat.label}>
@@ -1485,6 +1526,7 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
               </div>
             )}
           </div>
+          </div>
         </div>
       )}
 
@@ -1619,7 +1661,7 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
             </div>
 
             <div className="px-4 sm:px-6 py-3 border-b border-slate-200/50 dark:border-slate-800/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="flex flex-wrap items-center gap-1">
+              <div className="flex items-center gap-1 overflow-x-auto no-scrollbar max-w-full pb-0.5 sm:pb-0 sm:flex-wrap">
                 <button
                   type="button"
                   onClick={() => setTypeCategoryFilter('all')}
