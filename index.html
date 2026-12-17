@@ -14,6 +14,20 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <script>
+      (function () {
+        try {
+          var t = localStorage.getItem('fq_theme');
+          if (t === 'dark') document.documentElement.classList.add('dark');
+          var s = localStorage.getItem('fq_style');
+          if (s === 'flames' || s === 'christmas' || s === 'frost') {
+            document.documentElement.setAttribute('data-style', s);
+          } else {
+            document.documentElement.setAttribute('data-style', 'frost');
+          }
+        } catch (e) {}
+      })();
+    </script>
   </head>
   <body class="text-slate-900 dark:text-slate-100 antialiased selection:bg-sky-500/25 selection:text-sky-950 dark:selection:text-sky-100">
     <div id="root"></div>

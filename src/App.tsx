@@ -17,6 +17,7 @@ import {
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
 import {
+  AppStyle,
   FrostChatThread,
   FrostModelId,
   LiveProctorSession,
@@ -27,6 +28,12 @@ import {
   UserProfileRecord,
 } from './types';
 import { DEFAULT_QUIZ_CONFIG, TOTAL_CONFIG_COUNT } from './data/quizConfigs';
+import {
+  APP_STYLES,
+  APP_STYLE_STORAGE_KEY,
+  getAppStyleOption,
+  normalizeAppStyle,
+} from './data/appStyles';
 import { normalizeUserPlan, PLAN_LABELS } from './data/frostPlans';
 import { createDefaultQuestion } from './data/questionTypes';
 import {
@@ -47,6 +54,8 @@ import { LiveProctoringView } from './components/LiveProctoringView';
 import { AnalyticsView } from './components/AnalyticsView';
 import { AdminConsoleView } from './components/AdminConsoleView';
 import { FrostLogo } from './components/FrostLogo';
+import { AppStyleIcon, ThemeStylePicker } from './components/ThemeStylePicker';
+import { AmbientThemeBackdrop } from './components/AmbientThemeBackdrop';
 import { checkActiveInternet, useOnlineStatus } from './hooks/useOnlineStatus';
 import {
   flushPendingSubmissions,
@@ -319,6 +328,10 @@ function FrostQuizApp() {
   const [darkMode, setDarkMode] = useState<boolean>(() => {
     return localStorage.getItem('fq_theme') === 'dark';
   });
+  const [appStyle, setAppStyle] = useState<AppStyle>(() => {
+    return normalizeAppStyle(localStorage.getItem(APP_STYLE_STORAGE_KEY));
+  });
+  const [mobileStyleMenuOpen, setMobileStyleMenuOpen] = useState(false);
 
   // Workspace Data
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('dashboard');
@@ -400,11 +413,18 @@ function FrostQuizApp() {
     };
   }, []);
 
-  // Apply dark mode class on <html>
+  // Apply dark mode class, visual style attribute, and browser theme-color
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
+    document.documentElement.dataset.style = appStyle;
     localStorage.setItem('fq_theme', darkMode ? 'dark' : 'light');
-  }, [darkMode]);
+    localStorage.setItem(APP_STYLE_STORAGE_KEY, appStyle);
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) {
+      const opt = getAppStyleOption(appStyle);
+      meta.setAttribute('content', darkMode ? opt.themeColorDark : opt.themeColorLight);
+    }
+  }, [darkMode, appStyle]);
 
   // Listen for Firebase Auth state
   useEffect(() => {
@@ -1864,11 +1884,16 @@ function FrostQuizApp() {
 
   if (!user) {
     return (
-      <AuthView
-        darkMode={darkMode}
-        onToggleDarkMode={() => setDarkMode((d) => !d)}
-        onOpenOfflineQuiz={(quiz) => setPreviewExamQuiz(quiz)}
-      />
+      <>
+        <AmbientThemeBackdrop styleId={appStyle} />
+        <AuthView
+          darkMode={darkMode}
+          onToggleDarkMode={() => setDarkMode((d) => !d)}
+          appStyle={appStyle}
+          onChangeAppStyle={setAppStyle}
+          onOpenOfflineQuiz={(quiz) => setPreviewExamQuiz(quiz)}
+        />
+      </>
     );
   }
 
@@ -1927,8 +1952,12 @@ function FrostQuizApp() {
     }
   };
 
+  const activeStyleOption = getAppStyleOption(appStyle);
+
   return (
-    <div className="min-h-screen text-slate-900 dark:text-slate-100 flex">
+    <>
+      <AmbientThemeBackdrop styleId={appStyle} />
+      <div className="relative z-10 min-h-screen text-slate-900 dark:text-slate-100 flex">
       {/* Mobile Slide-Over Navigation Drawer */}
       {mobileNavOpen && (
         <div className="fixed inset-0 z-50 lg:hidden flex">
@@ -2017,23 +2046,26 @@ function FrostQuizApp() {
                 <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">{user.email}</div>
               </div>
 
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setDarkMode((d) => !d)}
-                  className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 fq-frost-soft rounded-xl"
-                >
-                  {darkMode ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5 text-sky-600" />}
-                  {darkMode ? 'Light' : 'Dark'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => signOut(auth)}
-                  className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 fq-frost-soft rounded-xl"
-                >
-                  <LogOut className="w-3.5 h-3.5" />
-                  Sign Out
-                </button>
+              <div className="space-y-2">
+                <ThemeStylePicker value={appStyle} onChange={setAppStyle} compact />
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setDarkMode((d) => !d)}
+                    className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 fq-frost-soft rounded-xl"
+                  >
+                    {darkMode ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5 text-sky-600" />}
+                    {darkMode ? 'Light' : 'Dark'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => signOut(auth)}
+                    className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 fq-frost-soft rounded-xl"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    Sign Out
+                  </button>
+                </div>
               </div>
             </div>
           </aside>
@@ -2041,7 +2073,7 @@ function FrostQuizApp() {
       )}
 
       {/* Left Frosted Workspace Sidebar (Desktop) */}
-      <aside className="w-64 shrink-0 hidden lg:flex flex-col fq-frost-bar border-r sticky top-0 h-screen">
+      <aside className="w-64 shrink-0 hidden lg:flex flex-col fq-frost-bar fq-festive-ribbon border-r sticky top-0 h-screen">
         <div className="h-16 px-5 flex items-center border-b border-slate-200/60 dark:border-slate-800/70">
           <FrostLogo size="sm" badge="Studio" />
         </div>
@@ -2128,23 +2160,26 @@ function FrostQuizApp() {
               </div>
             )}
           </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setDarkMode((d) => !d)}
-              className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 fq-frost-soft rounded-xl hover:bg-white/80 dark:hover:bg-slate-800/70 transition-colors"
-            >
-              {darkMode ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5 text-sky-600" />}
-              {darkMode ? 'Light' : 'Dark'}
-            </button>
-            <button
-              type="button"
-              onClick={() => signOut(auth)}
-              className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 fq-frost-soft rounded-xl hover:bg-white/80 dark:hover:bg-slate-800/70 transition-colors"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              Sign Out
-            </button>
+          <div className="space-y-2">
+            <ThemeStylePicker value={appStyle} onChange={setAppStyle} compact />
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setDarkMode((d) => !d)}
+                className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 fq-frost-soft rounded-xl hover:bg-white/80 dark:hover:bg-slate-800/70 transition-colors"
+              >
+                {darkMode ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5 text-sky-600" />}
+                {darkMode ? 'Light' : 'Dark'}
+              </button>
+              <button
+                type="button"
+                onClick={() => signOut(auth)}
+                className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 fq-frost-soft rounded-xl hover:bg-white/80 dark:hover:bg-slate-800/70 transition-colors"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                Sign Out
+              </button>
+            </div>
           </div>
         </div>
       </aside>
@@ -2152,7 +2187,7 @@ function FrostQuizApp() {
       {/* Main Content Area */}
       <div className="flex-1 min-w-0 flex flex-col">
         {/* Frosted Top Bar */}
-        <header className="h-14 sm:h-16 px-3.5 sm:px-6 fq-frost-bar border-b flex items-center justify-between gap-3 sticky top-0 z-20">
+        <header className="h-14 sm:h-16 px-3.5 sm:px-6 fq-frost-bar fq-festive-ribbon border-b flex items-center justify-between gap-3 sticky top-0 z-20">
           <div className="flex items-center gap-2.5 sm:gap-4 min-w-0">
             <button
               type="button"
@@ -2192,14 +2227,85 @@ function FrostQuizApp() {
                 Sync ({pendingOpsCount + pendingSubsCount})
               </button>
             )}
-            <button
-              type="button"
-              onClick={() => setDarkMode((d) => !d)}
-              title={darkMode ? 'Switch to Light Frost' : 'Switch to Dark Frost'}
-              className="lg:hidden p-2 text-slate-700 dark:text-slate-200 fq-frost-soft rounded-xl"
-            >
-              {darkMode ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-sky-600" />}
-            </button>
+            <div className="relative lg:hidden">
+              <button
+                type="button"
+                aria-label="Choose app styling theme"
+                aria-expanded={mobileStyleMenuOpen}
+                onClick={() => setMobileStyleMenuOpen((v) => !v)}
+                title={`Style: ${activeStyleOption.label}`}
+                className="p-2 text-sky-600 dark:text-sky-400 fq-frost-soft rounded-xl inline-flex items-center justify-center"
+              >
+                <AppStyleIcon styleId={appStyle} className="w-4 h-4" />
+              </button>
+              {mobileStyleMenuOpen && (
+                <>
+                  <div
+                    className="fixed inset-0 z-40"
+                    onClick={() => setMobileStyleMenuOpen(false)}
+                  />
+                  <div
+                    role="menu"
+                    className="absolute right-0 mt-2 w-52 fq-frost rounded-2xl p-1.5 z-50 shadow-xl space-y-0.5"
+                  >
+                    <div className="px-2.5 py-1 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                      App Styling
+                    </div>
+                    {APP_STYLES.map((opt) => {
+                      const selected = appStyle === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={selected}
+                          onClick={() => {
+                            setAppStyle(opt.id);
+                            setMobileStyleMenuOpen(false);
+                          }}
+                          className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 min-h-[40px] rounded-xl text-left text-xs transition-colors ${
+                            selected
+                              ? 'bg-sky-500/12 text-slate-900 dark:text-white font-semibold'
+                              : 'text-slate-700 dark:text-slate-200 hover:bg-white/60 dark:hover:bg-white/5'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2 min-w-0">
+                            <span
+                              aria-hidden="true"
+                              className="w-3 h-3 rounded-full shrink-0 ring-1 ring-black/10 dark:ring-white/20"
+                              style={{
+                                background:
+                                  opt.id === 'christmas'
+                                    ? `linear-gradient(135deg, ${opt.primarySwatch} 0% 50%, ${opt.secondarySwatch} 50% 100%)`
+                                    : `linear-gradient(135deg, ${opt.secondarySwatch} 0%, ${opt.primarySwatch} 100%)`,
+                              }}
+                            />
+                            <span className="truncate">{opt.label}</span>
+                          </span>
+                          {selected && <Check className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />}
+                        </button>
+                      );
+                    })}
+                    <div className="border-t border-slate-200/60 dark:border-slate-700/60 my-1" />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDarkMode((d) => !d);
+                        setMobileStyleMenuOpen(false);
+                      }}
+                      className="w-full flex items-center gap-2 px-2.5 py-2 min-h-[40px] rounded-xl text-left text-xs text-slate-700 dark:text-slate-200 hover:bg-white/60 dark:hover:bg-white/5"
+                    >
+                      {darkMode ? (
+                        <Sun className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                      ) : (
+                        <Moon className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+                      )}
+                      <span>Switch to {darkMode ? 'Light' : 'Dark'}</span>
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
             <button
               type="button"
               onClick={() => handleCreateNewQuiz(false)}
@@ -2669,6 +2775,7 @@ function FrostQuizApp() {
         </nav>
       </div>
     </div>
+    </>
   );
 }
 

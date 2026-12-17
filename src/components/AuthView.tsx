@@ -9,8 +9,10 @@ import {
 import { auth, googleProvider, FIREBASE_PROJECT_ID } from '../firebase';
 import { ArrowRight, Mail, Lock, User, CheckCircle2, AlertCircle, KeyRound, Sun, Moon, WifiOff, ExternalLink } from 'lucide-react';
 import { FrostLogo } from './FrostLogo';
+import { ThemeStylePicker } from './ThemeStylePicker';
 import { TOTAL_CONFIG_COUNT } from '../data/quizConfigs';
-import { QuizDocument } from '../types';
+import { getAppStyleOption } from '../data/appStyles';
+import { AppStyle, QuizDocument } from '../types';
 import { getAllCachedOfflineQuizzes } from '../utils/offlineQuizSync';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 
@@ -20,6 +22,8 @@ interface AuthViewProps {
   onSuccess?: () => void;
   darkMode?: boolean;
   onToggleDarkMode?: () => void;
+  appStyle?: AppStyle;
+  onChangeAppStyle?: (style: AppStyle) => void;
   onOpenOfflineQuiz?: (quiz: QuizDocument) => void;
 }
 
@@ -27,8 +31,11 @@ export const AuthView: React.FC<AuthViewProps> = ({
   onSuccess,
   darkMode = false,
   onToggleDarkMode,
+  appStyle = 'frost',
+  onChangeAppStyle,
   onOpenOfflineQuiz,
 }) => {
+  const styleLabel = getAppStyleOption(appStyle).label;
   const isOnline = useOnlineStatus();
   const cachedOfflineQuizzes = !isOnline ? getAllCachedOfflineQuizzes() : [];
   const [mode, setMode] = useState<AuthMode>('login');
@@ -140,7 +147,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
   };
 
   return (
-    <div className="min-h-screen grid grid-cols-1 lg:grid-cols-12 items-stretch">
+    <div className="relative z-10 min-h-screen grid grid-cols-1 lg:grid-cols-12 items-stretch">
       {/* Left Architectural Visual Panel */}
       <div className="hidden lg:flex lg:col-span-6 relative overflow-hidden bg-slate-900">
         <img
@@ -149,7 +156,15 @@ export const AuthView: React.FC<AuthViewProps> = ({
           referrerPolicy="no-referrer"
           className="w-full h-full object-cover opacity-90"
         />
-        <div className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-950/45 to-sky-950/25" />
+        <div
+          className={`absolute inset-0 bg-gradient-to-t ${
+            appStyle === 'flames'
+              ? 'from-stone-950/92 via-orange-950/50 to-amber-900/25'
+              : appStyle === 'christmas'
+              ? 'from-emerald-950/92 via-slate-950/48 to-red-950/35'
+              : 'from-slate-950/90 via-slate-950/45 to-sky-950/25'
+          }`}
+        />
         <div className="absolute inset-0 p-12 flex flex-col justify-between text-white">
           <div className="flex items-center">
             <FrostLogo size="lg" badge="Studio" />
@@ -181,16 +196,29 @@ export const AuthView: React.FC<AuthViewProps> = ({
       </div>
 
       {/* Right Authentication Form Panel */}
-      <div className="lg:col-span-6 flex items-center justify-center pt-16 pb-8 px-4 sm:p-12 relative">
-        {onToggleDarkMode && (
-          <button
-            type="button"
-            onClick={onToggleDarkMode}
-            className="absolute top-4 right-4 sm:top-6 sm:right-6 inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 fq-frost rounded-xl hover:opacity-90 transition-opacity whitespace-nowrap"
-          >
-            {darkMode ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5 text-sky-600" />}
-            {darkMode ? 'Light Frost' : 'Dark Frost'}
-          </button>
+      <div className="lg:col-span-6 flex items-center justify-center pt-20 pb-8 px-4 sm:p-12 relative">
+        {(onToggleDarkMode || onChangeAppStyle) && (
+          <div className="absolute top-3.5 right-3.5 left-3.5 sm:left-auto sm:top-6 sm:right-6 flex items-center justify-end gap-2">
+            {onChangeAppStyle && (
+              <ThemeStylePicker
+                value={appStyle}
+                onChange={onChangeAppStyle}
+                compact
+                className="flex-1 sm:flex-none max-w-[240px]"
+              />
+            )}
+            {onToggleDarkMode && (
+              <button
+                type="button"
+                onClick={onToggleDarkMode}
+                title={`Switch to ${darkMode ? 'Light' : 'Dark'} ${styleLabel}`}
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-2 min-h-[42px] sm:min-h-[42px] text-xs font-medium text-slate-700 dark:text-slate-200 fq-frost rounded-xl hover:opacity-90 transition-opacity whitespace-nowrap shrink-0"
+              >
+                {darkMode ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5 text-sky-600" />}
+                <span className="hidden sm:inline">{darkMode ? `Light ${styleLabel}` : `Dark ${styleLabel}`}</span>
+              </button>
+            )}
+          </div>
         )}
 
         <div className="w-full max-w-md fq-frost rounded-2xl p-5 sm:p-9 space-y-6 sm:space-y-7">

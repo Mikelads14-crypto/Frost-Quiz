@@ -1,6 +1,104 @@
 @import "tailwindcss";
 @custom-variant dark (&:where(.dark, .dark *));
 
+/* ============================================================================
+   App-Wide Visual Styles: Frost (default), Flames, Christmas (Red & Green)
+   Overrides Tailwind v4 --color-sky-* / --color-cyan-* tokens dynamically
+   without brittle !important hacks, preserving WCAG AA contrast.
+   ============================================================================ */
+:root,
+html[data-style="frost"] {
+  --fq-focus-ring: rgba(2, 132, 199, 0.55);
+  --fq-accent-secondary: #0891b2;
+  --fq-chart-cursor: rgba(56, 189, 248, 0.1);
+  --fq-logo-start: #0ea5e9;
+  --fq-logo-mid: #0284c7;
+  --fq-logo-end: #0c4a6e;
+  --fq-logo-aura: #e0f2fe;
+  --fq-logo-glow: #bae6fd;
+  --fq-logo-core: rgba(12, 74, 110, 0.65);
+  --fq-logo-inner: #e0f2fe;
+  --fq-wordmark-accent: #0284c7;
+  --fq-ribbon: none;
+}
+
+html.dark,
+html.dark[data-style="frost"] {
+  --fq-wordmark-accent: #38bdf8;
+}
+
+html[data-style="flames"] {
+  --color-sky-50: #fff7ed;
+  --color-sky-100: #ffedd5;
+  --color-sky-200: #fed7aa;
+  --color-sky-300: #fdba74;
+  --color-sky-400: #fb923c;
+  --color-sky-500: #f97316;
+  --color-sky-600: #d4460b;
+  --color-sky-700: #b42e08;
+  --color-sky-800: #93210d;
+  --color-sky-900: #761b0f;
+  --color-sky-950: #420c06;
+
+  --color-cyan-400: #fbbf24;
+  --color-cyan-500: #f59e0b;
+  --color-cyan-600: #dc2626;
+
+  --fq-focus-ring: rgba(234, 88, 12, 0.6);
+  --fq-accent-secondary: #f59e0b;
+  --fq-chart-cursor: rgba(249, 115, 22, 0.12);
+  --fq-logo-start: #fbbf24;
+  --fq-logo-mid: #ea580c;
+  --fq-logo-end: #7f1d1d;
+  --fq-logo-aura: #fef3c7;
+  --fq-logo-glow: #fdba74;
+  --fq-logo-core: rgba(127, 29, 29, 0.72);
+  --fq-logo-inner: #ffedd5;
+  --fq-wordmark-accent: #c2410c;
+  --fq-ribbon: linear-gradient(90deg, #b91c1c 0%, #ea580c 52%, #f59e0b 100%);
+}
+
+html.dark[data-style="flames"] {
+  --fq-wordmark-accent: #fb923c;
+}
+
+html[data-style="christmas"] {
+  /* Primary: Holly Crimson Red */
+  --color-sky-50: #fef2f2;
+  --color-sky-100: #fee2e2;
+  --color-sky-200: #fecaca;
+  --color-sky-300: #fca5a5;
+  --color-sky-400: #f87171;
+  --color-sky-500: #ef4444;
+  --color-sky-600: #dc2626;
+  --color-sky-700: #b91c1c;
+  --color-sky-800: #991b1b;
+  --color-sky-900: #7f1d1d;
+  --color-sky-950: #450a0a;
+
+  /* Secondary: Pine Evergreen */
+  --color-cyan-400: #4ade80;
+  --color-cyan-500: #16a34a;
+  --color-cyan-600: #15803d;
+
+  --fq-focus-ring: rgba(21, 128, 61, 0.6);
+  --fq-accent-secondary: #15803d;
+  --fq-chart-cursor: rgba(22, 163, 74, 0.12);
+  --fq-logo-start: #dc2626;
+  --fq-logo-mid: #991b1b;
+  --fq-logo-end: #14532d;
+  --fq-logo-aura: #dcfce7;
+  --fq-logo-glow: #fde68a;
+  --fq-logo-core: rgba(20, 83, 45, 0.8);
+  --fq-logo-inner: #fef9c3;
+  --fq-wordmark-accent: #15803d;
+  --fq-ribbon: linear-gradient(90deg, #dc2626 0%, #b91c1c 34%, #d97706 50%, #15803d 66%, #166534 100%);
+}
+
+html.dark[data-style="christmas"] {
+  --fq-wordmark-accent: #4ade80;
+}
+
 @layer base {
   :root {
     --font-display: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
@@ -23,6 +121,22 @@
 
   html.dark {
     background-color: #060b14;
+  }
+
+  html[data-style="flames"] {
+    background-color: #fdf6f0;
+  }
+
+  html.dark[data-style="flames"] {
+    background-color: #120805;
+  }
+
+  html[data-style="christmas"] {
+    background-color: #f3faf5;
+  }
+
+  html.dark[data-style="christmas"] {
+    background-color: #06130c;
   }
 
   body {
@@ -53,10 +167,64 @@
     background-attachment: fixed;
   }
 
+  html[data-style="flames"] body {
+    background-color: #fdf6f0;
+    color: #1f120b;
+    background-image:
+      radial-gradient(at 10% 8%, rgba(251, 191, 36, 0.28) 0px, transparent 46%),
+      radial-gradient(at 90% 10%, rgba(251, 146, 60, 0.28) 0px, transparent 45%),
+      radial-gradient(at 50% 98%, rgba(239, 68, 68, 0.2) 0px, transparent 52%),
+      radial-gradient(at 84% 88%, rgba(249, 115, 22, 0.22) 0px, transparent 48%),
+      linear-gradient(180deg, #fffaf5 0%, #fbefe6 100%);
+    background-attachment: fixed;
+  }
+
+  html.dark[data-style="flames"] body {
+    background-color: #120805;
+    color: #fff7ed;
+    background-image:
+      radial-gradient(at 12% 10%, rgba(220, 38, 38, 0.22) 0px, transparent 44%),
+      radial-gradient(at 88% 14%, rgba(234, 88, 12, 0.18) 0px, transparent 44%),
+      radial-gradient(at 50% 100%, rgba(249, 115, 22, 0.3) 0px, transparent 50%),
+      radial-gradient(at 22% 92%, rgba(245, 158, 11, 0.18) 0px, transparent 44%),
+      linear-gradient(180deg, #120805 0%, #1d0c07 100%);
+    background-attachment: fixed;
+  }
+
+  html[data-style="christmas"] body {
+    background-color: #f3faf5;
+    color: #0e2016;
+    background-image:
+      radial-gradient(at 8% 8%, rgba(220, 38, 38, 0.18) 0px, transparent 46%),
+      radial-gradient(at 92% 10%, rgba(21, 128, 61, 0.24) 0px, transparent 48%),
+      radial-gradient(at 82% 90%, rgba(22, 163, 74, 0.2) 0px, transparent 50%),
+      radial-gradient(at 14% 88%, rgba(220, 38, 38, 0.14) 0px, transparent 46%),
+      radial-gradient(at 50% 4%, rgba(217, 119, 6, 0.08) 0px, transparent 36%),
+      linear-gradient(180deg, #f8fcf9 0%, #ebf5ee 100%);
+    background-attachment: fixed;
+  }
+
+  html.dark[data-style="christmas"] body {
+    background-color: #06130c;
+    color: #f0fdf4;
+    background-image:
+      radial-gradient(at 10% 8%, rgba(220, 38, 38, 0.26) 0px, transparent 45%),
+      radial-gradient(at 90% 12%, rgba(22, 163, 74, 0.24) 0px, transparent 46%),
+      radial-gradient(at 80% 90%, rgba(220, 38, 38, 0.18) 0px, transparent 48%),
+      radial-gradient(at 18% 88%, rgba(21, 128, 61, 0.24) 0px, transparent 48%),
+      radial-gradient(at 50% 6%, rgba(234, 179, 8, 0.08) 0px, transparent 38%),
+      linear-gradient(180deg, #06130c 0%, #0b1f14 100%);
+    background-attachment: fixed;
+  }
+
   @media (max-width: 768px) {
     body,
     .dark body,
-    html.dark body {
+    html.dark body,
+    html[data-style="flames"] body,
+    html.dark[data-style="flames"] body,
+    html[data-style="christmas"] body,
+    html.dark[data-style="christmas"] body {
       background-attachment: scroll;
     }
   }
@@ -73,7 +241,7 @@
 
   button, a, input, select, textarea {
     &:focus-visible {
-      outline: 2px solid rgba(2, 132, 199, 0.55);
+      outline: 2px solid var(--fq-focus-ring);
       outline-offset: 2px;
     }
   }
@@ -93,6 +261,34 @@
 
 .safe-bottom {
   padding-bottom: max(0.375rem, env(safe-area-inset-bottom, 0.375rem));
+}
+
+.fq-wordmark-accent {
+  color: var(--fq-wordmark-accent);
+}
+
+html[data-style="flames"] .fq-festive-ribbon::before,
+html[data-style="christmas"] .fq-festive-ribbon::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2.5px;
+  background-image: var(--fq-ribbon);
+  pointer-events: none;
+  z-index: 40;
+}
+
+/* Adaptive FrostLogo inner glyph toggle */
+.fq-glyph-flames {
+  display: none;
+}
+html[data-style="flames"] .fq-glyph-snow {
+  display: none;
+}
+html[data-style="flames"] .fq-glyph-flames {
+  display: block;
 }
 
 @layer components {
@@ -117,6 +313,42 @@
       inset 0 1px 0 0 rgba(255, 255, 255, 0.09);
   }
 
+  html[data-style="flames"] .fq-frost {
+    background-color: rgba(255, 251, 247, 0.82);
+    border: 1px solid rgba(234, 88, 12, 0.2);
+    box-shadow:
+      0 10px 28px -12px rgba(124, 29, 18, 0.12),
+      0 1px 2px 0 rgba(67, 13, 7, 0.05),
+      inset 0 1px 0 0 rgba(255, 255, 255, 0.92);
+  }
+
+  html.dark[data-style="flames"] .fq-frost {
+    background-color: rgba(29, 14, 9, 0.8);
+    border: 1px solid rgba(251, 146, 60, 0.2);
+    box-shadow:
+      0 14px 36px -14px rgba(10, 3, 1, 0.78),
+      0 0 0 1px rgba(249, 115, 22, 0.08),
+      inset 0 1px 0 0 rgba(254, 215, 170, 0.1);
+  }
+
+  html[data-style="christmas"] .fq-frost {
+    background-color: rgba(255, 255, 255, 0.84);
+    border: 1px solid rgba(21, 128, 61, 0.24);
+    box-shadow:
+      0 10px 28px -12px rgba(20, 83, 45, 0.11),
+      0 1px 2px 0 rgba(15, 36, 25, 0.04),
+      inset 0 1px 0 0 rgba(255, 255, 255, 0.95);
+  }
+
+  html.dark[data-style="christmas"] .fq-frost {
+    background-color: rgba(11, 29, 19, 0.8);
+    border: 1px solid rgba(74, 222, 128, 0.18);
+    box-shadow:
+      0 14px 36px -14px rgba(2, 10, 6, 0.78),
+      0 0 0 1px rgba(220, 38, 38, 0.08),
+      inset 0 1px 0 0 rgba(220, 252, 231, 0.09);
+  }
+
   .fq-frost-soft {
     background-color: rgba(255, 255, 255, 0.62);
     backdrop-filter: blur(14px) saturate(150%);
@@ -132,6 +364,30 @@
     box-shadow: 0 2px 12px -4px rgba(0, 0, 0, 0.35);
   }
 
+  html[data-style="flames"] .fq-frost-soft {
+    background-color: rgba(255, 247, 240, 0.68);
+    border: 1px solid rgba(234, 88, 12, 0.18);
+    box-shadow: 0 2px 10px -4px rgba(124, 29, 18, 0.07);
+  }
+
+  html.dark[data-style="flames"] .fq-frost-soft {
+    background-color: rgba(38, 18, 11, 0.68);
+    border: 1px solid rgba(251, 146, 60, 0.18);
+    box-shadow: 0 2px 12px -4px rgba(0, 0, 0, 0.45);
+  }
+
+  html[data-style="christmas"] .fq-frost-soft {
+    background-color: rgba(247, 253, 249, 0.72);
+    border: 1px solid rgba(21, 128, 61, 0.22);
+    box-shadow: 0 2px 10px -4px rgba(20, 83, 45, 0.07);
+  }
+
+  html.dark[data-style="christmas"] .fq-frost-soft {
+    background-color: rgba(15, 37, 25, 0.68);
+    border: 1px solid rgba(74, 222, 128, 0.18);
+    box-shadow: 0 2px 12px -4px rgba(0, 0, 0, 0.42);
+  }
+
   .fq-frost-bar {
     background-color: rgba(248, 252, 255, 0.86);
     backdrop-filter: blur(24px) saturate(180%);
@@ -145,6 +401,98 @@
     background-color: rgba(9, 15, 28, 0.86);
     border-color: rgba(148, 163, 184, 0.16);
     box-shadow: 0 1px 4px 0 rgba(0, 0, 0, 0.45);
+  }
+
+  html[data-style="flames"] .fq-frost-bar {
+    background-color: rgba(255, 249, 244, 0.88);
+    border-color: rgba(234, 88, 12, 0.18);
+    box-shadow: 0 1px 4px 0 rgba(124, 29, 18, 0.06);
+  }
+
+  html.dark[data-style="flames"] .fq-frost-bar {
+    background-color: rgba(22, 10, 6, 0.88);
+    border-color: rgba(251, 146, 60, 0.18);
+    box-shadow: 0 1px 6px 0 rgba(0, 0, 0, 0.55);
+  }
+
+  html[data-style="christmas"] .fq-frost-bar {
+    background-color: rgba(247, 253, 249, 0.9);
+    border-color: rgba(21, 128, 61, 0.22);
+    box-shadow: 0 1px 4px 0 rgba(20, 83, 45, 0.06);
+  }
+
+  html.dark[data-style="christmas"] .fq-frost-bar {
+    background-color: rgba(7, 21, 13, 0.9);
+    border-color: rgba(74, 222, 128, 0.18);
+    box-shadow: 0 1px 6px 0 rgba(0, 0, 0, 0.52);
+  }
+}
+
+/* Subtle compositor-only ambient effects for Flames & Christmas styles */
+@keyframes fq-ember-rise {
+  0% {
+    transform: translate3d(0, 0, 0) scale(0.85);
+    opacity: 0;
+  }
+  15% {
+    opacity: 0.72;
+  }
+  75% {
+    opacity: 0.36;
+  }
+  100% {
+    transform: translate3d(var(--fq-drift, 24px), -55vh, 0) scale(0.35);
+    opacity: 0;
+  }
+}
+
+@keyframes fq-hearth-pulse {
+  0%, 100% {
+    opacity: 0.55;
+    transform: translate3d(0, 0, 0) scaleY(1);
+  }
+  50% {
+    opacity: 0.82;
+    transform: translate3d(0, -6px, 0) scaleY(1.06);
+  }
+}
+
+@keyframes fq-snow-fall {
+  0% {
+    transform: translate3d(0, -6vh, 0);
+    opacity: 0;
+  }
+  12% {
+    opacity: var(--fq-snow-opacity, 0.55);
+  }
+  88% {
+    opacity: var(--fq-snow-opacity, 0.45);
+  }
+  100% {
+    transform: translate3d(var(--fq-drift, 28px), 106vh, 0);
+    opacity: 0;
+  }
+}
+
+.fq-ember-particle {
+  animation: fq-ember-rise var(--fq-dur, 7s) cubic-bezier(0.22, 0.61, 0.36, 1) var(--fq-delay, 0s) infinite;
+  will-change: transform, opacity;
+}
+
+.fq-hearth-glow {
+  animation: fq-hearth-pulse 5.5s ease-in-out infinite;
+  transform-origin: bottom center;
+  will-change: transform, opacity;
+}
+
+.fq-snow-particle {
+  animation: fq-snow-fall var(--fq-dur, 12s) linear var(--fq-delay, 0s) infinite;
+  will-change: transform, opacity;
+}
+
+@media (prefers-reduced-motion: reduce), print {
+  .fq-ambient-backdrop {
+    display: none !important;
   }
 }
 

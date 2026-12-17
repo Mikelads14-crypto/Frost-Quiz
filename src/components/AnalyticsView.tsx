@@ -432,8 +432,8 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
                 <CartesianGrid strokeDasharray="3 3" stroke="rgba(148, 163, 184, 0.22)" vertical={false} />
                 <XAxis dataKey="range" tick={{ fontSize: 11, fill: '#94a3b8' }} axisLine={false} tickLine={false} />
                 <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: '#94a3b8' }} axisLine={false} tickLine={false} />
-                <Tooltip contentStyle={FROST_TOOLTIP_STYLE} cursor={{ fill: 'rgba(56, 189, 248, 0.08)' }} />
-                <Bar dataKey="count" fill="#0284c7" radius={[6, 6, 0, 0]} />
+                <Tooltip contentStyle={FROST_TOOLTIP_STYLE} cursor={{ fill: 'var(--fq-chart-cursor, rgba(56, 189, 248, 0.1))' }} />
+                <Bar dataKey="count" fill="var(--color-sky-600, #0284c7)" radius={[6, 6, 0, 0]} />
               </BarChart>
             </ResponsiveContainer>
           </div>
@@ -456,8 +456,8 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
                 <Area
                   type="monotone"
                   dataKey="score"
-                  stroke="#0284c7"
-                  fill="#0284c7"
+                  stroke="var(--color-sky-600, #0284c7)"
+                  fill="var(--color-sky-600, #0284c7)"
                   fillOpacity={0.18}
                   strokeWidth={2}
                 />

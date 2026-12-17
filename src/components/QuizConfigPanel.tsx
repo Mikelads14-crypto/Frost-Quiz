@@ -29,6 +29,9 @@ export const QuizConfigPanel: React.FC<QuizConfigPanelProps> = ({ config, onChan
           cardSurfaceColor: preset.cardSurfaceColor,
           textColor: preset.textColor,
           radioCheckboxColor: preset.radioCheckboxColor,
+          ...(preset.radioCheckboxHoverTint
+            ? { radioCheckboxHoverTint: preset.radioCheckboxHoverTint }
+            : {}),
         });
         return;
       }
@@ -163,6 +166,58 @@ export const QuizConfigPanel: React.FC<QuizConfigPanelProps> = ({ config, onChan
                     {section.description}
                   </p>
                 </div>
+
+                {section.id === 'theming' && !search.trim() && (
+                  <div className="px-4 sm:px-6 py-4 border-b border-slate-200/60 dark:border-slate-800/70">
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2.5">
+                      {(Object.keys(THEME_PRESETS) as ThemePreset[]).map((presetId) => {
+                        const preset = THEME_PRESETS[presetId];
+                        const selected = config.themePreset === presetId;
+                        return (
+                          <button
+                            key={presetId}
+                            type="button"
+                            aria-pressed={selected}
+                            onClick={() => updateField('themePreset', presetId)}
+                            className={`text-left rounded-xl p-2 border transition-all min-w-0 ${
+                              selected
+                                ? 'border-sky-600 ring-2 ring-sky-500/25 bg-white/90 dark:bg-slate-900/90'
+                                : 'border-slate-200/80 dark:border-slate-700/70 bg-white/55 dark:bg-slate-950/40 hover:border-slate-300 dark:hover:border-slate-600'
+                            }`}
+                          >
+                            <div
+                              className="h-9 rounded-lg border border-black/10 p-1.5 flex items-end justify-between overflow-hidden"
+                              style={{
+                                backgroundColor: preset.canvasBackgroundColor,
+                                backgroundImage: preset.ambientBackground,
+                              }}
+                            >
+                              <span
+                                className="w-7 h-3.5 rounded-sm border border-black/10"
+                                style={{ backgroundColor: preset.cardSurfaceColor }}
+                              />
+                              <span className="flex items-center gap-1">
+                                <span
+                                  className="w-2.5 h-2.5 rounded-full ring-1 ring-black/15"
+                                  style={{ backgroundColor: preset.primaryAccentColor }}
+                                />
+                                {preset.secondaryAccentColor && (
+                                  <span
+                                    className="w-2.5 h-2.5 rounded-full ring-1 ring-black/15"
+                                    style={{ backgroundColor: preset.secondaryAccentColor }}
+                                  />
+                                )}
+                              </span>
+                            </div>
+                            <div className="mt-1.5 text-[11px] font-medium text-slate-800 dark:text-slate-100 truncate">
+                              {preset.label}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
 
                 <div className="divide-y divide-slate-200/50 dark:divide-slate-800/60">
                   {section.fields.map((field) => {

@@ -16,6 +16,7 @@ import {
   isEmptyAnswer,
   roundScoreValue,
 } from '../data/questionTypes';
+import { THEME_PRESETS } from '../data/quizConfigs';
 import { doc, getDoc, onSnapshot, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import { auth, db } from '../firebase';
 import { QuestionInteractive } from './QuestionInteractive';
@@ -2408,16 +2409,22 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
       </div>
     );
 
+    const startPreset = THEME_PRESETS[config.themePreset];
+    const startAccent = config.primaryAccentColor || '#0284c7';
+    const startAmbientBg =
+      startPreset?.ambientBackground ||
+      `radial-gradient(at 14% 10%, ${hexToRgba(startAccent, 0.22)} 0px, transparent 50%), radial-gradient(at 86% 88%, ${hexToRgba(startAccent, 0.14)} 0px, transparent 50%)`;
+    const startCardBorder = hexToRgba(config.textColor || '#0f172a', 0.16);
+
     return (
       <div
         style={{
           backgroundColor: config.canvasBackgroundColor,
-          backgroundImage:
-            'radial-gradient(at 14% 10%, rgba(125, 211, 252, 0.22) 0px, transparent 50%), radial-gradient(at 86% 88%, rgba(56, 189, 248, 0.14) 0px, transparent 50%)',
+          backgroundImage: startAmbientBg,
           color: config.textColor,
           fontFamily: config.fontFamily,
         }}
-        className="min-h-screen flex flex-col justify-center p-4 sm:p-6"
+        className="relative z-10 min-h-screen flex flex-col justify-center p-4 sm:p-6"
       >
         <div className="max-w-5xl w-full mx-auto mb-5 sm:mb-6 flex items-center justify-between">
           {onExit ? (
@@ -2437,8 +2444,8 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
 
         {config.startTemplate === 'split_editorial' ? (
           <div
-            style={{ backgroundColor: config.cardSurfaceColor }}
-            className={`max-w-5xl w-full mx-auto grid grid-cols-1 lg:grid-cols-12 overflow-hidden border border-slate-200/80 ${radiusClass}`}
+            style={{ backgroundColor: config.cardSurfaceColor, borderColor: startCardBorder }}
+            className={`max-w-5xl w-full mx-auto grid grid-cols-1 lg:grid-cols-12 overflow-hidden border ${radiusClass}`}
           >
             <div className="lg:col-span-5 relative min-h-[220px] sm:min-h-[260px]">
               <img
@@ -2463,8 +2470,8 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
           </div>
         ) : config.startTemplate === 'proctored_vault' ? (
           <div
-            style={{ backgroundColor: config.cardSurfaceColor }}
-            className={`max-w-xl w-full mx-auto p-5 sm:p-10 border border-slate-200/80 space-y-6 ${radiusClass}`}
+            style={{ backgroundColor: config.cardSurfaceColor, borderColor: startCardBorder }}
+            className={`max-w-xl w-full mx-auto p-5 sm:p-10 border space-y-6 ${radiusClass}`}
           >
             <div className="flex items-center gap-3 pb-4 border-b border-slate-200/60">
               <Lock className="w-5 h-5 shrink-0" style={{ color: config.primaryAccentColor }} />
@@ -2492,8 +2499,8 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
           </div>
         ) : config.startTemplate === 'academic_briefing' ? (
           <div
-            style={{ backgroundColor: config.cardSurfaceColor }}
-            className={`max-w-2xl w-full mx-auto p-5 sm:p-10 border border-slate-200/80 space-y-6 ${radiusClass}`}
+            style={{ backgroundColor: config.cardSurfaceColor, borderColor: startCardBorder }}
+            className={`max-w-2xl w-full mx-auto p-5 sm:p-10 border space-y-6 ${radiusClass}`}
           >
             <div className="space-y-2 pb-4 border-b border-slate-200/60">
               <div className="text-xs font-medium opacity-60">Formal Assessment Briefing</div>
@@ -2516,8 +2523,8 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
         ) : (
           /* minimal_gate & executive_card */
           <div
-            style={{ backgroundColor: config.cardSurfaceColor }}
-            className={`max-w-lg w-full mx-auto p-5 sm:p-10 border border-slate-200/80 space-y-6 ${radiusClass}`}
+            style={{ backgroundColor: config.cardSurfaceColor, borderColor: startCardBorder }}
+            className={`max-w-lg w-full mx-auto p-5 sm:p-10 border space-y-6 ${radiusClass}`}
           >
             <div className="space-y-2">
               <h1 className="text-2xl font-semibold tracking-tight">
@@ -2567,24 +2574,36 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
     const isStrictProctorPaused =
       !examLockedMessage && config.proctoringEnabled && proctorBlockReasons.length > 0;
 
+    const examPreset = THEME_PRESETS[config.themePreset];
+    const examAccent = config.primaryAccentColor || '#0284c7';
+    const examAmbientBg =
+      examPreset?.ambientBackground ||
+      `radial-gradient(at 14% 10%, ${hexToRgba(examAccent, 0.22)} 0px, transparent 50%), radial-gradient(at 86% 88%, ${hexToRgba(examAccent, 0.14)} 0px, transparent 50%)`;
+    const examHeaderBorder = hexToRgba(config.textColor || '#0f172a', 0.14);
+    const examProgressBackground = examPreset?.secondaryAccentColor
+      ? `linear-gradient(90deg, ${examAccent} 0%, ${examPreset.secondaryAccentColor} 100%)`
+      : examAccent;
+
     return (
       <div
         style={{
           backgroundColor: config.canvasBackgroundColor,
-          backgroundImage:
-            'radial-gradient(at 14% 10%, rgba(125, 211, 252, 0.22) 0px, transparent 50%), radial-gradient(at 86% 88%, rgba(56, 189, 248, 0.14) 0px, transparent 50%)',
+          backgroundImage: examAmbientBg,
           color: config.textColor,
           fontFamily: config.fontFamily,
         }}
-        className={`min-h-screen flex flex-col ${fontSizeClass}`}
+        className={`relative z-10 min-h-screen flex flex-col ${fontSizeClass}`}
       >
         {/* Sticky Exam Header */}
         <header
-          style={{ backgroundColor: config.cardSurfaceColor }}
+          style={{
+            backgroundColor: config.cardSurfaceColor,
+            ...(config.enableHighContrastMode ? {} : { borderBottomColor: examHeaderBorder }),
+          }}
           className={`sticky top-0 z-30 backdrop-blur-md px-3 sm:px-6 py-2 sm:py-3 shadow-xs ${
             config.enableHighContrastMode
               ? 'border-b-2 border-slate-900 dark:border-white'
-              : 'border-b border-slate-200/70'
+              : 'border-b'
           }`}
         >
           <div className="max-w-4xl mx-auto flex flex-wrap items-center justify-between gap-2 sm:gap-4">
@@ -2684,7 +2703,7 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
                 <div
                   style={{
                     width: `${progressPct}%`,
-                    backgroundColor: config.primaryAccentColor,
+                    background: examProgressBackground,
                   }}
                   className="h-full transition-all duration-300"
                 />
@@ -3282,12 +3301,18 @@ export const ExamRunnerView: React.FC<ExamRunnerViewProps> = ({
   const accentSoftBg = hexToRgba(accentColor, 0.1);
   const accentSoftBorder = hexToRgba(accentColor, 0.28);
   const subtleThemeBorder = hexToRgba(config.textColor || '#0f172a', 0.14);
-  const scoreAmbientBg = `radial-gradient(at 14% 10%, ${hexToRgba(accentColor, 0.22)} 0px, transparent 52%), radial-gradient(at 86% 88%, ${hexToRgba(accentColor, 0.13)} 0px, transparent 52%)`;
+  const scorePreset = THEME_PRESETS[config.themePreset];
+  const scoreAmbientBg =
+    scorePreset?.ambientBackground ||
+    `radial-gradient(at 14% 10%, ${hexToRgba(accentColor, 0.22)} 0px, transparent 52%), radial-gradient(at 86% 88%, ${hexToRgba(accentColor, 0.13)} 0px, transparent 52%)`;
+  const scoreHeroGradient = scorePreset?.secondaryAccentColor
+    ? `linear-gradient(135deg, ${accentColor} 0%, ${scorePreset.secondaryAccentColor} 100%)`
+    : `linear-gradient(135deg, ${accentColor} 0%, ${hexToRgba(accentColor, 0.84)} 100%)`;
 
   const mainScoreHeroBanner = (
     <div
       style={{
-        background: `linear-gradient(135deg, ${accentColor} 0%, ${hexToRgba(accentColor, 0.84)} 100%)`,
+        background: scoreHeroGradient,
         color: accentContrastText,
       }}
       className={`p-5 sm:p-6 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${radiusClass}`}

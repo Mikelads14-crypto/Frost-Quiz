@@ -5,10 +5,13 @@ export const THEME_PRESETS: Record<
   {
     label: string;
     primaryAccentColor: string;
+    secondaryAccentColor?: string;
     canvasBackgroundColor: string;
     cardSurfaceColor: string;
     textColor: string;
     radioCheckboxColor: string;
+    radioCheckboxHoverTint?: string;
+    ambientBackground?: string;
   }
 > = {
   arctic_slate: {
@@ -18,6 +21,9 @@ export const THEME_PRESETS: Record<
     cardSurfaceColor: '#ffffff',
     textColor: '#0f172a',
     radioCheckboxColor: '#0284c7',
+    radioCheckboxHoverTint: '#e0f2fe',
+    ambientBackground:
+      'radial-gradient(at 14% 10%, rgba(125, 211, 252, 0.24) 0px, transparent 50%), radial-gradient(at 86% 88%, rgba(56, 189, 248, 0.16) 0px, transparent 50%)',
   },
   editorial_paper: {
     label: 'Editorial Paper',
@@ -26,14 +32,19 @@ export const THEME_PRESETS: Record<
     cardSurfaceColor: '#ffffff',
     textColor: '#1c1917',
     radioCheckboxColor: '#0f172a',
+    radioCheckboxHoverTint: '#e7e5e4',
   },
   midnight_studio: {
     label: 'Midnight Studio',
-    primaryAccentColor: '#38bdf8',
+    primaryAccentColor: '#0284c7',
+    secondaryAccentColor: '#0369a1',
     canvasBackgroundColor: '#0b1120',
     cardSurfaceColor: '#111827',
     textColor: '#f8fafc',
     radioCheckboxColor: '#0284c7',
+    radioCheckboxHoverTint: '#172554',
+    ambientBackground:
+      'radial-gradient(at 14% 10%, rgba(14, 165, 233, 0.2) 0px, transparent 48%), radial-gradient(at 86% 88%, rgba(56, 189, 248, 0.14) 0px, transparent 50%)',
   },
   emerald_academy: {
     label: 'Emerald Academy',
@@ -42,6 +53,7 @@ export const THEME_PRESETS: Record<
     cardSurfaceColor: '#ffffff',
     textColor: '#064e3b',
     radioCheckboxColor: '#059669',
+    radioCheckboxHoverTint: '#d1fae5',
   },
   cobalt_exam: {
     label: 'Cobalt Exam Hall',
@@ -50,6 +62,7 @@ export const THEME_PRESETS: Record<
     cardSurfaceColor: '#ffffff',
     textColor: '#0f172a',
     radioCheckboxColor: '#2563eb',
+    radioCheckboxHoverTint: '#dbeafe',
   },
   warm_ivory: {
     label: 'Warm Ivory',
@@ -58,6 +71,55 @@ export const THEME_PRESETS: Record<
     cardSurfaceColor: '#ffffff',
     textColor: '#292524',
     radioCheckboxColor: '#b45309',
+    radioCheckboxHoverTint: '#fef3c7',
+  },
+  ember_flames: {
+    label: 'Flames (Ember Dark)',
+    primaryAccentColor: '#d4460b',
+    secondaryAccentColor: '#b91c1c',
+    canvasBackgroundColor: '#120805',
+    cardSurfaceColor: '#1e0e09',
+    textColor: '#fff7ed',
+    radioCheckboxColor: '#ea580c',
+    radioCheckboxHoverTint: '#3b1509',
+    ambientBackground:
+      'radial-gradient(at 12% 10%, rgba(220, 38, 38, 0.24) 0px, transparent 46%), radial-gradient(at 88% 14%, rgba(234, 88, 12, 0.22) 0px, transparent 46%), radial-gradient(at 50% 98%, rgba(245, 158, 11, 0.26) 0px, transparent 52%)',
+  },
+  solar_flame: {
+    label: 'Flames (Warm Light)',
+    primaryAccentColor: '#c2410c',
+    secondaryAccentColor: '#b91c1c',
+    canvasBackgroundColor: '#fdf6f0',
+    cardSurfaceColor: '#ffffff',
+    textColor: '#231108',
+    radioCheckboxColor: '#d4460b',
+    radioCheckboxHoverTint: '#ffedd5',
+    ambientBackground:
+      'radial-gradient(at 10% 8%, rgba(251, 191, 36, 0.28) 0px, transparent 48%), radial-gradient(at 90% 12%, rgba(251, 146, 60, 0.26) 0px, transparent 46%), radial-gradient(at 50% 98%, rgba(239, 68, 68, 0.16) 0px, transparent 52%)',
+  },
+  christmas_classic: {
+    label: 'Christmas (Red & Green)',
+    primaryAccentColor: '#dc2626',
+    secondaryAccentColor: '#15803d',
+    canvasBackgroundColor: '#f3faf5',
+    cardSurfaceColor: '#ffffff',
+    textColor: '#0e2016',
+    radioCheckboxColor: '#15803d',
+    radioCheckboxHoverTint: '#dcfce7',
+    ambientBackground:
+      'radial-gradient(at 10% 8%, rgba(220, 38, 38, 0.2) 0px, transparent 48%), radial-gradient(at 90% 10%, rgba(21, 128, 61, 0.24) 0px, transparent 48%), radial-gradient(at 80% 92%, rgba(22, 163, 74, 0.18) 0px, transparent 50%), radial-gradient(at 16% 90%, rgba(220, 38, 38, 0.14) 0px, transparent 48%)',
+  },
+  christmas_night: {
+    label: 'Christmas (Evergreen Night)',
+    primaryAccentColor: '#dc2626',
+    secondaryAccentColor: '#15803d',
+    canvasBackgroundColor: '#06130c',
+    cardSurfaceColor: '#0c2015',
+    textColor: '#f0fdf4',
+    radioCheckboxColor: '#16a34a',
+    radioCheckboxHoverTint: '#143824',
+    ambientBackground:
+      'radial-gradient(at 10% 8%, rgba(220, 38, 38, 0.26) 0px, transparent 46%), radial-gradient(at 90% 12%, rgba(22, 163, 74, 0.26) 0px, transparent 48%), radial-gradient(at 50% 96%, rgba(21, 128, 61, 0.24) 0px, transparent 52%), radial-gradient(at 84% 88%, rgba(220, 38, 38, 0.16) 0px, transparent 48%)',
   },
 };
 
@@ -335,6 +397,10 @@ export const QUIZ_CONFIG_SECTIONS: ConfigSectionSpec[] = [
           { value: 'emerald_academy', label: 'Emerald Academy' },
           { value: 'cobalt_exam', label: 'Cobalt Exam Hall' },
           { value: 'warm_ivory', label: 'Warm Ivory' },
+          { value: 'ember_flames', label: 'Flames (Ember Dark)' },
+          { value: 'solar_flame', label: 'Flames (Warm Light)' },
+          { value: 'christmas_classic', label: 'Christmas (Red & Green)' },
+          { value: 'christmas_night', label: 'Christmas (Evergreen Night)' },
         ],
       },
       { key: 'primaryAccentColor', label: 'Primary Accent Color', description: 'Color for primary buttons, progress bar, and active indicators.', type: 'color' },

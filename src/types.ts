@@ -125,13 +125,19 @@ export interface QuizQuestion {
   manualGradingRequired?: boolean;
 }
 
+export type AppStyle = 'frost' | 'flames' | 'christmas';
+
 export type ThemePreset =
   | 'arctic_slate'
   | 'editorial_paper'
   | 'midnight_studio'
   | 'emerald_academy'
   | 'cobalt_exam'
-  | 'warm_ivory';
+  | 'warm_ivory'
+  | 'ember_flames'
+  | 'solar_flame'
+  | 'christmas_classic'
+  | 'christmas_night';
 
 export type StartTemplateId =
   | 'minimal_gate'
