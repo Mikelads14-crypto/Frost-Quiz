@@ -181,6 +181,23 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidFrostMemory(data, userId, memoryId) {
+      return data.keys().hasAll(['id', 'userId', 'entries', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'userId', 'entries', 'createdAt', 'updatedAt'])
+        && memoryId == 'profile'
+        && data.id == memoryId
+        && isValidId(data.id)
+        && data.id.size() <= 32
+        && data.userId == request.auth.uid
+        && data.userId == userId
+        && isValidId(data.userId)
+        && data.entries is list
+        && data.entries.size() <= 120
+        && (data.entries.size() == 0 || data.entries[0] is map)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidQuizLink(data, code) {
       return data.keys().hasAll(['code', 'quizId', 'ownerId', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['code', 'quizId', 'ownerId', 'createdAt', 'updatedAt'])
@@ -355,6 +372,31 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'modelId', 'messages', 'userEmail', 'userDisplayName', 'updatedAt']);
         allow delete: if (isOwner(userId) || isAdmin()) && isValidId(userId) && isValidId(chatId);
+      }
+
+      // Subcollection: /users/{userId}/frostMemory/{memoryId} (Owner-only persistent AI memory)
+      match /frostMemory/{memoryId} {
+        allow get: if isOwner(userId) && isValidId(userId) && memoryId == 'profile';
+        allow list: if false;
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(memoryId)
+          && memoryId == 'profile'
+          && isValidFrostMemory(incoming(), userId, memoryId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(memoryId)
+          && memoryId == 'profile'
+          && resource != null
+          && isValidFrostMemory(incoming(), userId, memoryId)
+          && incoming().id == existing().id
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['entries', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(userId) && memoryId == 'profile';
       }
     }
 

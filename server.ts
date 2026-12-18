@@ -23,6 +23,7 @@ import {
   isAntiGlaceModelId,
   sanitizeAntiGlacePayload,
 } from './src/utils/antiGlace.ts';
+import { buildMemorySystemBlock } from './src/utils/frostMemory.ts';
 import type { FrostModelId, UserPlan } from './src/types.ts';
 
 dotenv.config();
@@ -670,6 +671,7 @@ async function startServer() {
         modelId = 'cool-2.0',
         prompt = '',
         history = [],
+        memoryContext = [],
         images = [],
         createImage = false,
         userId = 'guest',
@@ -853,6 +855,11 @@ Requirements:
       parts.push({ text: userPromptText });
       interactionInput.push({ type: 'text', text: userPromptText });
 
+      const memoryBlock = buildMemorySystemBlock(memoryContext);
+      const effectiveSystemInstruction = memoryBlock
+        ? `${modelSpec.systemPersona}\n\n${memoryBlock}`
+        : modelSpec.systemPersona;
+
       let replyText = '';
       // Cool 2.0 uses Interactions API with deep reasoning ("high") for premier daily solutions
       if (resolvedModelId === 'cool-2.0') {
@@ -864,7 +871,7 @@ Requirements:
           const interactionPromise = ai.interactions.create({
             model: modelSpec.geminiModel,
             input: interactionInput.length === 1 ? userPromptText : interactionInput,
-            system_instruction: modelSpec.systemPersona,
+            system_instruction: effectiveSystemInstruction,
             generation_config: { thinking_level: 'high' },
             store: false,
           });
@@ -883,7 +890,7 @@ Requirements:
           {
             contents: { parts },
             config: {
-              systemInstruction: modelSpec.systemPersona,
+              systemInstruction: effectiveSystemInstruction,
             },
           },
           25000

@@ -460,6 +460,26 @@ export interface FrostChatThread {
   updatedAt: any;
 }
 
+export type FrostMemoryKind = 'fact' | 'message';
+
+export interface FrostMemoryEntry {
+  id: string;
+  kind: FrostMemoryKind;
+  text: string;
+  messageId?: string;
+  chatId?: string;
+  chatTitle?: string;
+  sourceDeleted?: boolean;
+  createdAt: string;
+}
+
+export interface FrostMemoryPromptItem {
+  kind: FrostMemoryKind;
+  text: string;
+  sourceDeleted?: boolean;
+  createdAt?: string;
+}
+
 export interface UserProfileRecord {
   uid: string;
   displayName: string;

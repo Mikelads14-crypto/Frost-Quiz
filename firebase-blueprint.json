@@ -85,6 +85,19 @@
       },
       "required": ["id", "userId", "title", "modelId", "messages", "createdAt", "updatedAt"]
     },
+    "FrostMemory": {
+      "title": "FrostMemory",
+      "description": "Owner-only persistent Frost AI memory storing up to 120 tracked user messages and extracted facts that survive chat deletion.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "enum": ["profile"], "maxLength": 32, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "entries": { "type": "array", "description": "Up to 120 bounded memory entry objects (facts and tracked message snapshots)." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "entries", "createdAt", "updatedAt"]
+    },
     "QuizLink": {
       "title": "QuizLink",
       "description": "Persistent public share code / slug resolver pointing to a published quiz ID.",
@@ -211,6 +224,10 @@
     "/users/{userId}/frostChats/{chatId}": {
       "schema": { "$ref": "#/entities/FrostChat" },
       "description": "User's private Frost AI chat and quiz-generation history."
+    },
+    "/users/{userId}/frostMemory/{memoryId}": {
+      "schema": { "$ref": "#/entities/FrostMemory" },
+      "description": "User's private persistent AI memory document (id='profile') preserved across deleted chats and messages."
     },
     "/quizLinks/{code}": {
       "schema": { "$ref": "#/entities/QuizLink" },

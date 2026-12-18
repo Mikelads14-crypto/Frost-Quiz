@@ -16,6 +16,7 @@ import {
   isAntiGlaceModelId,
   sanitizeAntiGlacePayload,
 } from '../../src/utils/antiGlace';
+import { buildMemorySystemBlock } from '../../src/utils/frostMemory';
 import type { FrostModelId, UserPlan } from '../../src/types';
 
 interface NetlifyEvent {
@@ -553,6 +554,7 @@ export async function handler(event: NetlifyEvent): Promise<NetlifyResponse> {
         modelId = 'cool-2.0',
         prompt = '',
         history = [],
+        memoryContext = [],
         images = [],
         createImage = false,
         userId = 'guest',
@@ -730,6 +732,11 @@ Requirements:
       parts.push({ text: userPromptText });
       interactionInput.push({ type: 'text', text: userPromptText });
 
+      const memoryBlock = buildMemorySystemBlock(memoryContext);
+      const effectiveSystemInstruction = memoryBlock
+        ? `${modelSpec.systemPersona}\n\n${memoryBlock}`
+        : modelSpec.systemPersona;
+
       let replyText = '';
       if (resolvedModelId === 'cool-2.0') {
         try {
@@ -740,7 +747,7 @@ Requirements:
           const interactionPromise = ai.interactions.create({
             model: modelSpec.geminiModel,
             input: interactionInput.length === 1 ? userPromptText : interactionInput,
-            system_instruction: modelSpec.systemPersona,
+            system_instruction: effectiveSystemInstruction,
             generation_config: { thinking_level: 'high' },
             store: false,
           });
@@ -759,7 +766,7 @@ Requirements:
           {
             contents: { parts },
             config: {
-              systemInstruction: modelSpec.systemPersona,
+              systemInstruction: effectiveSystemInstruction,
             },
           },
           15000

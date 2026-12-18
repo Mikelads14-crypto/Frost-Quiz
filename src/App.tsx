@@ -19,6 +19,7 @@ import { auth, db, handleFirestoreError, OperationType } from './firebase';
 import {
   AppStyle,
   FrostChatThread,
+  FrostMemoryEntry,
   FrostModelId,
   LiveProctorSession,
   QuizDocument,
@@ -45,6 +46,15 @@ import {
   sha256Hex,
   slugifyTitle,
 } from './utils/sanitize';
+import {
+  archiveThreadMessagesToMemory,
+  FROST_MEMORY_DOC_ID,
+  markMessageDeletedInMemory,
+  mergeMemoryEntries,
+  recordUserMessageToMemory,
+  sanitizeMemoryForFirestore,
+  TrackMemoryMessageInput,
+} from './utils/frostMemory';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { AuthView } from './components/AuthView';
 import { QuizBuilderView } from './components/QuizBuilderView';
@@ -338,6 +348,11 @@ function FrostQuizApp() {
     readLocalJson<FrostChatThread[]>('fq_offline_guest_chats_v1', [])
   );
   const [activeOfflineGuestThreadId, setActiveOfflineGuestThreadId] = useState<string | null>(null);
+  const [offlineGuestMemory, setOfflineGuestMemory] = useState<FrostMemoryEntry[]>(() =>
+    readLocalJson<FrostMemoryEntry[]>('fq_offline_guest_memory_v1', [])
+  );
+  const offlineGuestThreadsRef = useRef<FrostChatThread[]>([]);
+  offlineGuestThreadsRef.current = offlineGuestThreads;
 
   // Workspace Data
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('dashboard');
@@ -348,7 +363,12 @@ function FrostQuizApp() {
   const [submissions, setSubmissions] = useState<SubmissionDocument[]>([]);
   const [analyticsQuizId, setAnalyticsQuizId] = useState<string>('all');
   const [frostThreads, setFrostThreads] = useState<FrostChatThread[]>([]);
+  const frostThreadsRef = useRef<FrostChatThread[]>([]);
+  frostThreadsRef.current = frostThreads;
   const [activeFrostThreadId, setActiveFrostThreadId] = useState<string | null>(null);
+  const [frostMemory, setFrostMemory] = useState<FrostMemoryEntry[]>([]);
+  const frostMemoryRef = useRef<FrostMemoryEntry[]>([]);
+  frostMemoryRef.current = frostMemory;
   const [liveSessions, setLiveSessions] = useState<LiveProctorSession[]>([]);
   const [adminAllChats, setAdminAllChats] = useState<FrostChatThread[]>([]);
   const [adminAllUsers, setAdminAllUsers] = useState<UserProfileRecord[]>([]);
@@ -778,6 +798,8 @@ function FrostQuizApp() {
       setQuizzes(cachedQuizzes);
       saveCachedQuizzesBulk(cachedQuizzes.filter((q) => q.config?.allowOfflineAccess !== false));
       setFrostThreads(cachedChats);
+      const cachedMemory = readLocalJson<FrostMemoryEntry[]>(`fq_frost_memory_v1_${uid}`, []);
+      setFrostMemory(cachedMemory);
       if (cachedChats.length > 0) setActiveFrostThreadId((prev) => prev || cachedChats[0].id);
       await refreshSubmissions(cachedQuizzes, uid);
       return;
@@ -842,6 +864,57 @@ function FrostQuizApp() {
           handleFirestoreError(chatErr, OperationType.LIST, `users/${uid}/frostChats`);
         }
       }
+      // Load persistent Frost AI memory (survives deleted chats and messages)
+      const memCacheKey = `fq_frost_memory_v1_${uid}`;
+      const memDirtyKey = `fq_frost_memory_dirty_v1_${uid}`;
+      const localMem = readLocalJson<FrostMemoryEntry[]>(memCacheKey, []);
+      try {
+        const memRef = doc(db, 'users', uid, 'frostMemory', FROST_MEMORY_DOC_ID);
+        const mSnap = await getDoc(memRef);
+        const cloudMem: FrostMemoryEntry[] = mSnap.exists()
+          ? (Array.isArray(mSnap.data()?.entries) ? (mSnap.data()?.entries as FrostMemoryEntry[]) : [])
+          : [];
+        const isDirty = (() => {
+          try {
+            return localStorage.getItem(memDirtyKey) === '1';
+          } catch {
+            return false;
+          }
+        })();
+        const merged = isDirty ? localMem : mergeMemoryEntries(localMem, cloudMem);
+        setFrostMemory(merged);
+        writeLocalJson(memCacheKey, merged);
+        if ((isDirty || merged.length > cloudMem.length) && (typeof navigator === 'undefined' || navigator.onLine)) {
+          const cleanEntries = sanitizeMemoryForFirestore(merged);
+          try {
+            if (!mSnap.exists()) {
+              await setDoc(memRef, {
+                id: FROST_MEMORY_DOC_ID,
+                userId: uid,
+                entries: cleanEntries,
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              });
+            } else {
+              await updateDoc(memRef, {
+                entries: cleanEntries,
+                updatedAt: serverTimestamp(),
+              });
+            }
+            try {
+              localStorage.removeItem(memDirtyKey);
+            } catch {}
+          } catch {
+            // Keep local dirty flag for next reconnect sync
+          }
+        }
+      } catch (memErr) {
+        if (isOfflineOrNetworkError(memErr)) {
+          setFrostMemory(localMem);
+        } else {
+          handleFirestoreError(memErr, OperationType.GET, `users/${uid}/frostMemory/${FROST_MEMORY_DOC_ID}`);
+        }
+      }
     } catch (err) {
       if (isOfflineOrNetworkError(err)) {
         const cachedQuizzes = mergeQuizzesWithPending(
@@ -851,6 +924,7 @@ function FrostQuizApp() {
         const cachedChats = readLocalJson<FrostChatThread[]>(chatsCacheKey, []);
         setQuizzes(cachedQuizzes);
         setFrostThreads(cachedChats);
+        setFrostMemory(readLocalJson<FrostMemoryEntry[]>(`fq_frost_memory_v1_${uid}`, []));
       } else {
         handleFirestoreError(err, OperationType.LIST, 'quizzes');
       }
@@ -858,7 +932,11 @@ function FrostQuizApp() {
   }, [refreshSubmissions, syncQuizLinksToFirestore]);
 
   useEffect(() => {
-    if (!authReady || !user) return;
+    if (!authReady) return;
+    if (!user) {
+      setFrostMemory([]);
+      return;
+    }
     loadCreatorWorkspace(user.uid);
   }, [authReady, user, loadCreatorWorkspace]);
 
@@ -1623,8 +1701,107 @@ function FrostQuizApp() {
     }
   };
 
+  const persistFrostMemory = useCallback(async (uid: string, nextEntries: FrostMemoryEntry[]) => {
+    const memCacheKey = `fq_frost_memory_v1_${uid}`;
+    const memDirtyKey = `fq_frost_memory_dirty_v1_${uid}`;
+    frostMemoryRef.current = nextEntries;
+    setFrostMemory(nextEntries);
+    writeLocalJson(memCacheKey, nextEntries);
+
+    const markDirty = () => {
+      try {
+        localStorage.setItem(memDirtyKey, '1');
+      } catch {}
+    };
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      markDirty();
+      return;
+    }
+
+    const memRef = doc(db, 'users', uid, 'frostMemory', FROST_MEMORY_DOC_ID);
+    const cleanEntries = sanitizeMemoryForFirestore(nextEntries);
+    try {
+      const snap = await getDoc(memRef);
+      if (!snap.exists()) {
+        await setDoc(memRef, {
+          id: FROST_MEMORY_DOC_ID,
+          userId: uid,
+          entries: cleanEntries,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await updateDoc(memRef, {
+          entries: cleanEntries,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      try {
+        localStorage.removeItem(memDirtyKey);
+      } catch {}
+    } catch (err) {
+      if (isOfflineOrNetworkError(err)) {
+        markDirty();
+      } else {
+        handleFirestoreError(err, OperationType.UPDATE, `users/${uid}/frostMemory/${FROST_MEMORY_DOC_ID}`);
+      }
+    }
+  }, []);
+
+  // Flush any offline-queued Frost AI memory changes when connectivity returns
+  useEffect(() => {
+    if (!authReady || !user || !isOnline) return;
+    const memDirtyKey = `fq_frost_memory_dirty_v1_${user.uid}`;
+    const isDirty = (() => {
+      try {
+        return localStorage.getItem(memDirtyKey) === '1';
+      } catch {
+        return false;
+      }
+    })();
+    if (!isDirty) return;
+    const localMem = readLocalJson<FrostMemoryEntry[]>(`fq_frost_memory_v1_${user.uid}`, frostMemoryRef.current);
+    persistFrostMemory(user.uid, localMem).catch(() => {});
+  }, [authReady, user, isOnline, persistFrostMemory]);
+
+  const handleTrackMemoryMessage = async (input: TrackMemoryMessageInput) => {
+    if (!user) return;
+    const next = recordUserMessageToMemory(frostMemoryRef.current, input, generateSafeId);
+    if (next === frostMemoryRef.current) return;
+    await persistFrostMemory(user.uid, next);
+  };
+
+  const handleMarkMemoryDeleted = async (messageId: string, fallback?: TrackMemoryMessageInput) => {
+    if (!user) return;
+    const next = markMessageDeletedInMemory(frostMemoryRef.current, messageId, fallback, generateSafeId);
+    await persistFrostMemory(user.uid, next);
+  };
+
+  const handleRemoveMemoryEntry = async (entryId: string) => {
+    if (!user) return;
+    const next = frostMemoryRef.current.filter((e) => e.id !== entryId);
+    await persistFrostMemory(user.uid, next);
+  };
+
+  const handleClearAllMemory = async () => {
+    if (!user) return;
+    await persistFrostMemory(user.uid, []);
+    showToast('Frost AI memory cleared.');
+  };
+
   const handleDeleteFrostThread = async (chatId: string) => {
     if (!user) return;
+    // Preserve every user message from this thread in persistent AI memory before deleting
+    const targetThread = frostThreadsRef.current.find((t) => t.id === chatId);
+    const preservedMemory = archiveThreadMessagesToMemory(
+      frostMemoryRef.current,
+      targetThread,
+      chatId,
+      generateSafeId
+    );
+    persistFrostMemory(user.uid, preservedMemory).catch(() => {});
+
     const chatsCacheKey = `fq_chats_cache_${user.uid}`;
     const commitLocal = () => {
       setFrostThreads((prev) => {
@@ -1652,6 +1829,16 @@ function FrostQuizApp() {
 
   const handleAdminDeleteAnyChat = async (targetUserId: string, chatId: string) => {
     if (!isAdmin) return;
+    if (user && targetUserId === user.uid) {
+      const targetThread = frostThreadsRef.current.find((t) => t.id === chatId);
+      const preservedMemory = archiveThreadMessagesToMemory(
+        frostMemoryRef.current,
+        targetThread,
+        chatId,
+        generateSafeId
+      );
+      persistFrostMemory(user.uid, preservedMemory).catch(() => {});
+    }
     try {
       await deleteDoc(doc(db, `users/${targetUserId}/frostChats`, chatId));
       setAdminAllChats((prev) => prev.filter((c) => !(c.userId === targetUserId && c.id === chatId)));
@@ -1962,12 +2149,45 @@ function FrostQuizApp() {
                   });
                 }}
                 onDeleteThread={async (id: string) => {
+                  const target = offlineGuestThreadsRef.current.find((t) => t.id === id);
+                  setOfflineGuestMemory((prev) => {
+                    const nextMem = archiveThreadMessagesToMemory(prev, target, id, generateSafeId);
+                    writeLocalJson('fq_offline_guest_memory_v1', nextMem);
+                    return nextMem;
+                  });
                   setOfflineGuestThreads((prev) => {
                     const next = prev.filter((t) => t.id !== id);
                     writeLocalJson('fq_offline_guest_chats_v1', next);
                     return next;
                   });
                   setActiveOfflineGuestThreadId((cur) => (cur === id ? null : cur));
+                }}
+                memoryEntries={offlineGuestMemory}
+                onTrackMemoryMessage={async (input) => {
+                  setOfflineGuestMemory((prev) => {
+                    const nextMem = recordUserMessageToMemory(prev, input, generateSafeId);
+                    if (nextMem !== prev) writeLocalJson('fq_offline_guest_memory_v1', nextMem);
+                    return nextMem;
+                  });
+                }}
+                onMarkMemoryDeleted={async (messageId, fallback) => {
+                  setOfflineGuestMemory((prev) => {
+                    const nextMem = markMessageDeletedInMemory(prev, messageId, fallback, generateSafeId);
+                    writeLocalJson('fq_offline_guest_memory_v1', nextMem);
+                    return nextMem;
+                  });
+                }}
+                onRemoveMemoryEntry={async (entryId) => {
+                  setOfflineGuestMemory((prev) => {
+                    const nextMem = prev.filter((e) => e.id !== entryId);
+                    writeLocalJson('fq_offline_guest_memory_v1', nextMem);
+                    return nextMem;
+                  });
+                }}
+                onClearAllMemory={async () => {
+                  setOfflineGuestMemory([]);
+                  writeLocalJson('fq_offline_guest_memory_v1', []);
+                  showToast('Local Frost AI memory cleared.');
                 }}
                 onImportQuestionsToQuiz={() =>
                   showToast('Sign in once back online to save generated quizzes to your workspace.')
@@ -2742,6 +2962,11 @@ function FrostQuizApp() {
               onCreateThread={handleCreateFrostThread}
               onSaveThread={handleSaveFrostThread}
               onDeleteThread={handleDeleteFrostThread}
+              memoryEntries={frostMemory}
+              onTrackMemoryMessage={handleTrackMemoryMessage}
+              onMarkMemoryDeleted={handleMarkMemoryDeleted}
+              onRemoveMemoryEntry={handleRemoveMemoryEntry}
+              onClearAllMemory={handleClearAllMemory}
               onImportQuestionsToQuiz={handleImportFrostQuestions}
               hasActiveQuiz={Boolean(editingQuiz)}
             />

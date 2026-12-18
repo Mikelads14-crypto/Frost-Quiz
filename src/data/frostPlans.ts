@@ -63,7 +63,7 @@ export const FROST_MODEL_DEFINITIONS: Record<FrostModelId, FrostModelDefinition>
     id: 'sub-zero-0.5',
     name: 'Sub Zero 0.5',
     tagline: 'First Offline Frost AI · Instant Local Engine',
-    summary: 'Our first offline AI — instant answers, math equations, diagrams & quiz builder without internet',
+    summary: 'Our first offline AI — instant answers, math & calculus, diagrams & quiz builder without internet',
     badge: 'First Offline AI',
     geminiModel: 'gemini-3.5-flash-lite',
     canGenerateImages: true,

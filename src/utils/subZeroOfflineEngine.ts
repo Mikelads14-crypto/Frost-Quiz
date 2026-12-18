@@ -1,6 +1,8 @@
-import { QuestionTypeId, QuizQuestion } from '../types';
+import { FrostMemoryEntry, QuestionTypeId, QuizQuestion } from '../types';
 import { generateSafeId, stripHtmlToText } from './sanitize';
 import { createDefaultQuestion, QUESTION_TYPES } from '../data/questionTypes';
+import { answerOfflineMemoryQuery } from './frostMemory';
+import { solveSubZeroMath } from './subZeroMathEngine';
 
 export interface SubZeroOfflineChatResult {
   text: string;
@@ -178,104 +180,7 @@ export function generateSubZeroOfflineSvg(prompt: string): string {
   </svg>`;
 }
 
-function evaluateSafeArithmetic(rawExpr: string): number | null {
-  const normalized = rawExpr
-    .replace(/([\d)])\s*[xX]\s*([\d(])/g, '$1*$2')
-    .replace(/×/g, '*')
-    .replace(/÷/g, '/')
-    .replace(/−/g, '-')
-    .replace(/\s+/g, '');
-  if (!normalized || normalized.length > 80) return null;
-  if (!/^[0-9+\-*/^().sqrt]+$/i.test(normalized)) return null;
 
-  let pos = 0;
-  const peek = () => normalized[pos] || '';
-
-  const parseExpression = (): number => {
-    let left = parseTerm();
-    while (peek() === '+' || peek() === '-') {
-      const op = normalized[pos++];
-      const right = parseTerm();
-      left = op === '+' ? left + right : left - right;
-    }
-    return left;
-  };
-
-  const parseTerm = (): number => {
-    let left = parsePower();
-    while (peek() === '*' || peek() === '/') {
-      const op = normalized[pos++];
-      const right = parsePower();
-      if (op === '/') {
-        if (right === 0) return NaN;
-        left /= right;
-      } else {
-        left *= right;
-      }
-    }
-    return left;
-  };
-
-  const parsePower = (): number => {
-    const base = parseUnary();
-    if (peek() === '^') {
-      pos++;
-      const exp = parsePower();
-      return Math.pow(base, exp);
-    }
-    return base;
-  };
-
-  const parseUnary = (): number => {
-    if (peek() === '+') {
-      pos++;
-      return parseUnary();
-    }
-    if (peek() === '-') {
-      pos++;
-      return -parseUnary();
-    }
-    return parsePrimary();
-  };
-
-  const parsePrimary = (): number => {
-    if (normalized.slice(pos, pos + 4).toLowerCase() === 'sqrt') {
-      pos += 4;
-      if (peek() !== '(') return NaN;
-      pos++;
-      const inner = parseExpression();
-      if (peek() !== ')') return NaN;
-      pos++;
-      return inner < 0 ? NaN : Math.sqrt(inner);
-    }
-    if (peek() === '(') {
-      pos++;
-      const val = parseExpression();
-      if (peek() !== ')') return NaN;
-      pos++;
-      return val;
-    }
-    const start = pos;
-    let seenDot = false;
-    while (pos < normalized.length) {
-      const ch = normalized[pos];
-      if (ch >= '0' && ch <= '9') {
-        pos++;
-      } else if (ch === '.' && !seenDot) {
-        seenDot = true;
-        pos++;
-      } else {
-        break;
-      }
-    }
-    if (start === pos) return NaN;
-    return parseFloat(normalized.slice(start, pos));
-  };
-
-  const result = parseExpression();
-  if (pos !== normalized.length || !Number.isFinite(result)) return null;
-  return result;
-}
 
 /**
  * Solves math equations, science questions, and daily tasks completely offline
@@ -283,7 +188,8 @@ function evaluateSafeArithmetic(rawExpr: string): number | null {
 export async function generateSubZeroOfflineChat(
   prompt: string,
   _history: Array<{ role: string; text: string }>,
-  wantImage = false
+  wantImage = false,
+  memoryEntries: FrostMemoryEntry[] = []
 ): Promise<SubZeroOfflineChatResult> {
   const p = prompt.trim();
   const lower = p.toLowerCase();
@@ -294,7 +200,35 @@ export async function generateSubZeroOfflineChat(
     /\b(who are you|what are you|what can you do|are you offline|first offline)\b/i.test(lower)
   ) {
     return {
-      text: `### Sub Zero 0.5 — First Offline Frost AI\n\nI am **Sub Zero 0.5**, the first offline-ready AI model in FrostQuiz. I run directly inside your browser so you can keep working even with no internet connection.\n\n#### What I can do offline:\n- **Solve equations & math:** Quadratic equations, linear equations, percentages, and arithmetic expressions (for example, \`3x^2 - 12x + 9 = 0\` or \`(48 + 12) / 5\`).\n- **Science & study help:** Chemical equation balancing, photosynthesis, Newton's laws, and 7-day study schedules.\n- **Vector diagrams:** Toggle **Image** or ask me to illustrate topics like the water cycle or Bohr atomic model.\n- **Offline Quiz Creator:** Switch to **Quiz Creator** to turn any pasted notes or topic into structured quiz questions.\n\n*Generated locally via Sub Zero 0.5 (First Offline AI).*`,
+      text: `### Sub Zero 0.5 — First Offline Frost AI\n\nI am **Sub Zero 0.5**, the first offline-ready AI model in FrostQuiz. I run directly inside your browser so you can keep working even with no internet connection.\n\n#### What I can do offline:\n- **Calculus (step-by-step):** Derivatives (1st, higher-order, partial, implicit, tangent & normal lines), indefinite & definite integrals (u-substitution, integration by parts, partial fractions, improper integrals), limits (L'Hôpital's rule, one-sided, infinity), critical/inflection points, and Taylor/Maclaurin series.\n- **Algebra & general math:** Linear, quadratic, cubic, trig, log, and exponential equations, 2×2 & 3×3 systems, factoring, expanding, simplifying, scientific arithmetic, exact fractions, percentages, GCD/LCM, primes, combinatorics, and statistics.\n- **Live function graphing:** Ask me to \`graph sin(x)\` or \`plot x^3 - 3x\` to render the exact curve locally.\n- **Persistent memory:** I remember details and messages you share even if you delete the chat later.\n- **Science, study plans & quizzes:** Chemical balancing, photosynthesis, Newton's laws, 7-day study schedules, and offline quiz creation.\n\n*Generated locally via Sub Zero 0.5 (First Offline AI).*`,
+      isOffline: true,
+    };
+  }
+
+  // 0a. Persistent Memory Save / Recall
+  if (!wantImage) {
+    const memoryReply = answerOfflineMemoryQuery(p, memoryEntries);
+    if (memoryReply) {
+      return {
+        text: memoryReply,
+        isOffline: true,
+      };
+    }
+  }
+
+  // 0b. Math, Algebra, Calculus & Live Function Graphing (runs before image/chemistry so limits & graphs work cleanly)
+  const mathResult = solveSubZeroMath(p);
+  if (mathResult && (mathResult.svgMarkup || !wantImage)) {
+    if (mathResult.svgMarkup) {
+      const b64 = btoa(unescape(encodeURIComponent(mathResult.svgMarkup)));
+      return {
+        text: mathResult.text,
+        generatedImage: `data:image/svg+xml;base64,${b64}`,
+        isOffline: true,
+      };
+    }
+    return {
+      text: mathResult.text,
       isOffline: true,
     };
   }
@@ -313,91 +247,6 @@ export async function generateSubZeroOfflineChat(
       generatedImage: `data:image/svg+xml;base64,${b64}`,
       isOffline: true,
     };
-  }
-
-  // 0b. Percentage calculation: "what is 15% of 240"
-  const pctMatch = p.match(/(\d+(?:\.\d+)?)\s*%\s*of\s*(\d+(?:\.\d+)?)/i);
-  if (pctMatch) {
-    const rate = parseFloat(pctMatch[1]);
-    const base = parseFloat(pctMatch[2]);
-    if (Number.isFinite(rate) && Number.isFinite(base)) {
-      const value = Number(((rate / 100) * base).toFixed(6));
-      return {
-        text: `### Percentage Calculation (Sub Zero 0.5)\n\n$$${rate}\\% \\text{ of } ${base} = \\frac{${rate}}{100} \\times ${base} = ${value}$$\n\n**Answer:** $${value}$\n\n*Generated locally via Sub Zero 0.5 (First Offline AI).*`,
-        isOffline: true,
-      };
-    }
-  }
-
-  // 0c. Direct arithmetic evaluation (no algebra variable 'x' beside equals)
-  if (!/x\s*[\^²2]|\b[a-wyz]\b/i.test(p.replace(/sqrt/gi, ''))) {
-    const cleanedExpr = p
-      .replace(/^(what\s+is|calculate|compute|evaluate|solve)\s+/i, '')
-      .replace(/[=?]+$/g, '')
-      .trim();
-    if (/[+\-*/^×÷()]|sqrt|[\d)]\s*[xX]\s*[\d(]/i.test(cleanedExpr)) {
-      const val = evaluateSafeArithmetic(cleanedExpr);
-      if (val !== null) {
-        const formatted = Number(val.toFixed(6));
-        const latexExpr = cleanedExpr
-          .replace(/([\d)])\s*[xX]\s*([\d(])/g, '$1 \\times $2')
-          .replace(/\*/g, ' \\times ')
-          .replace(/×/g, ' \\times ')
-          .replace(/÷/g, ' \\div ');
-        return {
-          text: `### Quick Calculation (Sub Zero 0.5)\n\n$$${latexExpr} = ${formatted}$$\n\n**Result:** $${formatted}$\n\n*Generated locally via Sub Zero 0.5 (First Offline AI).*`,
-          isOffline: true,
-        };
-      }
-    }
-  }
-
-  // 1. Math: Quadratic Equation: ax^2 + bx + c = 0
-  const quadMatch = p.match(/([+-]?\s*\d*)\s*x\s*[\^²2]+\s*([+-]\s*\d*)\s*x\s*([+-]\s*\d+)\s*=\s*0/i);
-  if (quadMatch) {
-    let aStr = quadMatch[1].replace(/\s+/g, '');
-    let a = aStr === '' || aStr === '+' ? 1 : aStr === '-' ? -1 : parseFloat(aStr);
-    let bStr = quadMatch[2].replace(/\s+/g, '');
-    let b = bStr === '' || bStr === '+' ? 1 : bStr === '-' ? -1 : parseFloat(bStr);
-    let c = parseFloat(quadMatch[3].replace(/\s+/g, ''));
-    if (!isNaN(a) && !isNaN(b) && !isNaN(c) && a !== 0) {
-      const disc = b * b - 4 * a * c;
-      let solutionText = '';
-      if (disc > 0) {
-        const x1 = (-b + Math.sqrt(disc)) / (2 * a);
-        const x2 = (-b - Math.sqrt(disc)) / (2 * a);
-        solutionText = `Since $D > 0$, there are **two distinct real roots**:\n\n$$x_1 = \\frac{-(${b}) + \\sqrt{${disc}}}{2(${a})} = ${Number(x1.toFixed(4))}$$\n\n$$x_2 = \\frac{-(${b}) - \\sqrt{${disc}}}{2(${a})} = ${Number(x2.toFixed(4))}$$`;
-      } else if (disc === 0) {
-        const x = -b / (2 * a);
-        solutionText = `Since $D = 0$, there is **one real double root**:\n\n$$x = \\frac{-(${b})}{2(${a})} = ${Number(x.toFixed(4))}$$`;
-      } else {
-        const realPart = (-b / (2 * a)).toFixed(4);
-        const imagPart = (Math.sqrt(-disc) / (2 * Math.abs(a))).toFixed(4);
-        solutionText = `Since $D < 0$, there are **two complex conjugate roots**:\n\n$$x_1 = ${realPart} + ${imagPart}i$$\n\n$$x_2 = ${realPart} - ${imagPart}i$$`;
-      }
-
-      return {
-        text: `### Quadratic Equation Solution (Sub Zero 0.5)\n\nGiven equation: **$${a}x^2 ${b >= 0 ? '+ ' + b : '- ' + Math.abs(b)}x ${c >= 0 ? '+ ' + c : '- ' + Math.abs(c)} = 0$**\n\n#### 1. Identify Coefficients\n- $a = ${a}$\n- $b = ${b}$\n- $c = ${c}$\n\n#### 2. Calculate the Discriminant ($D$)\n$$D = b^2 - 4ac = (${b})^2 - 4(${a})(${c}) = ${disc}$$\n\n#### 3. Quadratic Formula\n$$x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}$$\n\n${solutionText}\n\n*⚡ Generated locally via Sub Zero 0.5 Offline Engine.*`,
-        isOffline: true,
-      };
-    }
-  }
-
-  // 2. Linear Equation: ax + b = c
-  const linMatch = p.match(/([+-]?\s*\d*)\s*x\s*([+-]\s*\d+)\s*=\s*([+-]?\s*\d+)/i);
-  if (linMatch) {
-    let aStr = linMatch[1].replace(/\s+/g, '');
-    let a = aStr === '' || aStr === '+' ? 1 : aStr === '-' ? -1 : parseFloat(aStr);
-    let b = parseFloat(linMatch[2].replace(/\s+/g, ''));
-    let c = parseFloat(linMatch[3].replace(/\s+/g, ''));
-    if (!isNaN(a) && !isNaN(b) && !isNaN(c) && a !== 0) {
-      const rhs = c - b;
-      const x = rhs / a;
-      return {
-        text: `### Linear Equation Solution (Sub Zero 0.5)\n\nGiven equation: **$${a}x ${b >= 0 ? '+ ' + b : '- ' + Math.abs(b)} = ${c}$**\n\n#### Step 1: Subtract constant term\n$$${a}x = ${c} - (${b}) = ${rhs}$$\n\n#### Step 2: Divide by coefficient $a = ${a}$\n$$x = \\frac{${rhs}}{${a}} = ${Number(x.toFixed(4))}$$\n\n**Solution: $x = ${Number(x.toFixed(4))}$**\n\n*⚡ Generated locally via Sub Zero 0.5 Offline Engine.*`,
-        isOffline: true,
-      };
-    }
   }
 
   // 3. Chemical Equation Balancing: Fe + O2 -> Fe2O3 or H2 + O2 -> H2O
